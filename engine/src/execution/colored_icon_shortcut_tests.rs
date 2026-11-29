@@ -194,15 +194,21 @@ fn canonical_events_rng_and_every_work_boundary_clones_match() {
 }
 
 #[test]
-fn private_score_menus_do_not_expose_identity_or_slot_and_non_singleton_groups_stay_unreduced() {
+fn private_score_menus_reduce_forced_blind_groups_without_exposing_identity_or_slot() {
     let (p, source, effect) = fixture("B083", false);
     let mut reduced = Game::seeded(p.clone(), Expansions::BASE, 91).unwrap();
     let mut manual = reduced.clone();
     manual.shortcuts_disabled = true;
     start(&mut reduced, source, effect);
     start(&mut manual, source, effect);
+    // With 2 Base [1]s and 1 Base [2] and quota 2, at least one Base [1] must
+    // return: reduced play takes that forced cohort step with native RNG, then
+    // offers the remaining Base [1] vs Base [2] choice.
+    let before = reduced.rng.clone();
     let menu = decision(&mut reduced, &mut Vec::new());
-    assert_eq!(menu, decision(&mut manual, &mut Vec::new()));
+    let mut expected = before;
+    expected.next_u64();
+    assert_eq!(reduced.rng, expected);
     assert_eq!(menu.options.len(), 2);
     assert!(menu.options.iter().all(|o| matches!(
         o,
@@ -216,8 +222,9 @@ fn private_score_menus_do_not_expose_identity_or_slot_and_non_singleton_groups_s
     let mut other = Game::seeded(permuted, Expansions::BASE, 91).unwrap();
     start(&mut other, source, effect);
     assert_eq!(menu, decision(&mut other, &mut Vec::new()));
-    let before = reduced.rng.clone();
-    let age_one = menu
+    let manual_menu = decision(&mut manual, &mut Vec::new());
+    assert_eq!(manual_menu, menu);
+    let age_one = manual_menu
         .options
         .iter()
         .position(|o| {
@@ -230,10 +237,11 @@ fn private_score_menus_do_not_expose_identity_or_slot_and_non_singleton_groups_s
             )
         })
         .unwrap();
-    reduced.choose(age_one).unwrap();
-    let mut expected = before;
-    expected.next_u64();
-    assert_eq!(reduced.rng, expected);
+    let manual_before = manual.rng.clone();
+    manual.choose(age_one).unwrap();
+    let mut manual_expected = manual_before;
+    manual_expected.next_u64();
+    assert_eq!(manual.rng, manual_expected);
 }
 
 #[test]

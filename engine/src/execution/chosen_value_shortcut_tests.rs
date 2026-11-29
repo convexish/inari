@@ -415,15 +415,21 @@ fn swapped_hidden_score_worlds_have_identical_back_only_return_menus() {
         )
         .unwrap();
     }
-    let original_menu = decision(&mut original, &mut Vec::new());
-    assert_eq!(original_menu, decision(&mut swapped, &mut Vec::new()));
-    assert!(original_menu.options.iter().all(
-        |o| matches!(o, Alternative::BlindMove { source: Zone::Score(player), .. } if *player == B)
-    ));
+    // Without a return-watching Figure, distinct decks commute even with
+    // duplicate blind backs: Mass Media auto-returns all four cards.
     let mut manual = original.clone();
     manual.shortcuts_disabled = true;
+    let mut swapped_manual = swapped.clone();
+    swapped_manual.shortcuts_disabled = true;
+    let manual_menu = decision(&mut manual.clone(), &mut Vec::new());
+    assert_eq!(manual_menu, decision(&mut swapped_manual, &mut Vec::new()));
+    assert!(manual_menu.options.iter().all(
+        |o| matches!(o, Alternative::BlindMove { source: Zone::Score(player), .. } if *player == B)
+    ));
     let reduced = outcomes(original, 0);
     let unrestricted = outcomes(manual, 0);
+    assert_eq!(reduced.len(), 1);
+    assert!(reduced.len() < unrestricted.len());
     assert!(reduced.iter().all(|outcome| unrestricted.contains(outcome)));
     assert!(unrestricted.iter().all(|outcome| reduced.contains(outcome)));
     for (position, _, _) in reduced {
@@ -585,4 +591,211 @@ fn sanitation_empty_deck_skip_matches_both_unreduced_choices_under_archimedes() 
         branch.shortcuts_disabled = false;
         assert_eq!(branch, reduced);
     }
+}
+
+#[test]
+fn east_india_company_charter_commutes_opponent_blind_sets_and_keeps_same_deck_known_order() {
+    let expansions = Expansions::ARTIFACTS.union(Expansions::FIGURES);
+    let choose_one = |game: &mut Game| {
+        let menu = decision(game, &mut Vec::new());
+        let index = menu
+            .options
+            .iter()
+            .position(|o| *o == Alternative::Value(1))
+            .unwrap();
+        game.choose(index).unwrap();
+    };
+
+    // 1. Opponent-only duplicate blind cohorts across two sets (2 Base [1] +
+    //    2 Artifacts [1]): 0 return decisions (vs 6 manual paths), exact 2
+    //    native RNG words, every deck-bottom permutation reachable across
+    //    seeds, and clone/resume parity at every work boundary.
+    //    Provide a [6] in Deck::base(6) (and no [5]) so the reward draw scores
+    //    a [6] instead of junking Deck::base(1), leaving both deck orders visible.
+    let mut f = Fixture::default();
+    let charter = f.card("A036", Zone::Board(A, Color::Red));
+    let b1 = f.card("B001", Zone::Score(B));
+    let b2 = f.card("B002", Zone::Score(B));
+    let a1 = f.card("A001", Zone::Score(B));
+    let a2 = f.card("A002", Zone::Score(B));
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    // Add an unrelated top Figure (Shen Kuo) and a covered return-watching
+    // Figure (Maxwell under Archimedes) to verify neither blocks the shortcut.
+    f.figure(Figure::ShenKuo, Zone::Board(A, Color::Green));
+    f.figure(Figure::JamesClerkMaxwell, Zone::Board(B, Color::Blue));
+    f.figure(Figure::Archimedes, Zone::Board(B, Color::Blue));
+    let pos = f.position();
+
+    let mut game = Game::seeded(pos.clone(), expansions, 41).unwrap();
+    start(&mut game, charter, "A036");
+    choose_one(&mut game);
+    let before_rng = game.rng.clone();
+    let mut expected_rng = before_rng;
+    expected_rng.next_u64();
+    expected_rng.next_u64();
+
+    // Clone/resume at every 1-work boundary matches direct completion.
+    let mut stepped = game.clone();
+    let mut step_events = Vec::new();
+    for _ in 0..500 {
+        let mut clone = stepped.clone();
+        let mut s1 = Vec::new();
+        let mut s2 = Vec::new();
+        let status = stepped.advance(1, &mut s1).unwrap();
+        assert_eq!(clone.advance(1, &mut s2).unwrap(), status);
+        assert_eq!(s1, s2);
+        assert_eq!(stepped, clone);
+        step_events.extend(s1);
+        match status {
+            Status::WorkLimit => {}
+            Status::Complete(ReturnValue::Unit) => break,
+            other => panic!("unexpected status {other:?}"),
+        }
+    }
+    assert_eq!(stepped.rng, expected_rng);
+    let base_deck = stepped.position.cards(Zone::Deck(Deck::base(1)));
+    let art_deck = stepped.position.cards(Zone::Deck(Deck {
+        set: CardSet::Artifacts,
+        age: 1,
+    }));
+    assert_eq!(base_deck.len(), 2);
+    assert!(base_deck.contains(&b1) && base_deck.contains(&b2));
+    assert_eq!(art_deck.len(), 2);
+    assert!(art_deck.contains(&a1) && art_deck.contains(&a2));
+
+    // Canonical path matches unrestricted play's canonical path (1 vs 6 paths).
+    let mut manual = game.clone();
+    manual.shortcuts_disabled = true;
+    let mut manual_events = Vec::new();
+    finish(&mut manual, &mut manual_events);
+    assert_eq!(step_events, manual_events);
+    manual.shortcuts_disabled = false;
+    assert_eq!(stepped, manual);
+    let mut manual_paths = game.clone();
+    manual_paths.shortcuts_disabled = true;
+    assert_eq!(outcomes(game, 0).len(), 1);
+    assert_eq!(outcomes(manual_paths, 0).len(), 6);
+
+    // Across seeds, both blind cohorts sample independently (all 4 orders).
+    let mut seen_orders = std::collections::BTreeSet::new();
+    for seed in 0..48 {
+        let mut seeded = Game::seeded(pos.clone(), expansions, seed).unwrap();
+        start(&mut seeded, charter, "A036");
+        choose_one(&mut seeded);
+        assert_eq!(
+            settle(&mut seeded, &mut Vec::new()),
+            Status::Complete(ReturnValue::Unit)
+        );
+        let b_order = seeded.position.cards(Zone::Deck(Deck::base(1))).to_vec();
+        let a_order = seeded
+            .position
+            .cards(Zone::Deck(Deck {
+                set: CardSet::Artifacts,
+                age: 1,
+            }))
+            .to_vec();
+        seen_orders.insert((b_order, a_order));
+    }
+    assert_eq!(seen_orders.len(), 4);
+
+    // 2. Own known Base [1] + opponent blind Base [1]s + opponent blind
+    //    Artifacts [1]s: asks ONLY for the relative order within Base [1],
+    //    never offering Artifacts [1], and preserves all 3 placements of the
+    //    known card on Deck::base(1).
+    let mut f = Fixture::default();
+    let charter = f.card("A036", Zone::Board(A, Color::Red));
+    let own = f.card("B008", Zone::Score(A));
+    f.card("B001", Zone::Score(B));
+    f.card("B002", Zone::Score(B));
+    f.card("A001", Zone::Score(B));
+    f.card("A002", Zone::Score(B));
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    let mut game = Game::seeded(f.position(), expansions, 53).unwrap();
+    start(&mut game, charter, "A036");
+    choose_one(&mut game);
+    let first_menu = decision(&mut game, &mut Vec::new());
+    assert_eq!(first_menu.options.len(), 2);
+    assert!(first_menu.options.contains(&Alternative::Move {
+        verb: Verb::Return,
+        target: TargetDescriptor::Known {
+            card: own,
+            source: Zone::Score(A),
+        },
+    }));
+    assert!(first_menu.options.contains(&Alternative::BlindMove {
+        verb: Verb::Return,
+        source: Zone::Score(B),
+        back: Deck::base(1),
+    }));
+    let reduced = outcomes(game.clone(), 0);
+    assert_eq!(reduced.len(), 3);
+    let own_positions: std::collections::BTreeSet<usize> = reduced
+        .iter()
+        .map(|(position, _, _)| {
+            position
+                .cards(Zone::Deck(Deck::base(1)))
+                .iter()
+                .position(|&c| c == own)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(own_positions, [0, 1, 2].into_iter().collect());
+
+    // 3. Own known Base [1] + opponent blind Artifacts [1]s (disjoint decks):
+    //    0 return decisions, exact oracle match.
+    let mut f = Fixture::default();
+    let charter = f.card("A036", Zone::Board(A, Color::Red));
+    f.card("B008", Zone::Score(A));
+    f.card("A001", Zone::Score(B));
+    f.card("A002", Zone::Score(B));
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    let mut game = Game::seeded(f.position(), expansions, 61).unwrap();
+    start(&mut game, charter, "A036");
+    choose_one(&mut game);
+    let mut manual = game.clone();
+    manual.shortcuts_disabled = true;
+    let reduced = outcomes(game, 0);
+    let unrestricted = outcomes(manual, 0);
+    assert_eq!(reduced.len(), 1);
+    assert_eq!(unrestricted.len(), 3);
+    assert!(unrestricted.iter().all(|o| reduced.contains(o)));
+
+    // 4. A live return-watching Figure (James Clerk Maxwell) restores the
+    //    cross-deck return menu and keeps hidden score swaps indistinguishable.
+    let mut f = Fixture::default();
+    let charter = f.card("A036", Zone::Board(A, Color::Red));
+    f.card("B001", Zone::Score(B));
+    f.card("B002", Zone::Score(B));
+    f.card("A001", Zone::Score(B));
+    f.card("A002", Zone::Score(B));
+    f.tech(Color::Yellow, 6, Zone::Deck(Deck::base(6)), vec![]);
+    f.figure(Figure::JamesClerkMaxwell, Zone::Board(B, Color::Blue));
+    for _ in 0..4 {
+        f.tech(Color::Yellow, 8, Zone::Deck(Deck::base(8)), vec![]);
+    }
+    let pos = f.position();
+    let mut swapped = pos.clone();
+    swapped.players[B.index()].score.swap(0, 1);
+    let mut game = Game::seeded(pos, expansions, 71).unwrap();
+    let mut swapped_game = Game::seeded(swapped, expansions, 71).unwrap();
+    for g in [&mut game, &mut swapped_game] {
+        start(g, charter, "A036");
+        choose_one(g);
+    }
+    let menu = decision(&mut game, &mut Vec::new());
+    assert_eq!(menu, decision(&mut swapped_game, &mut Vec::new()));
+    assert_eq!(menu.options.len(), 2);
+    assert!(menu.options.iter().all(|o| matches!(
+        o,
+        Alternative::BlindMove {
+            verb: Verb::Return,
+            source: Zone::Score(player),
+            ..
+        } if *player == B
+    )));
+    let mut manual = game.clone();
+    manual.shortcuts_disabled = true;
+    assert_eq!(outcomes(game, 0).len(), outcomes(manual, 0).len());
 }

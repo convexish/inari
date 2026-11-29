@@ -277,3 +277,118 @@ fn partial_safe_departures_to_unordered_piles_preserve_subsets_and_reduce_distin
     start_effect(&mut partial_game, junk_two, 0, A, A);
     assert_eq!(compare(partial_game), (6, 6));
 }
+
+#[test]
+fn quackery_foreign_controller_keeps_second_choice_after_verified_blind_reveal() {
+    // Quackery (U042) effect 1: "Return exactly two cards in your hand. If you
+    // do, draw a card of value equal to the sum number of [Health] and
+    // [Concept] on the returned cards."
+    // With 1 age-1 and 2 age-2 cards in A's hand under foreign controller B,
+    // returning an age-2 card first reveals its icons via `.verify()`. B must
+    // still be able to choose either age-1 or age-2 for the second return.
+    let mut f = Fixture::default();
+    let quackery = f.card("U042", Zone::Junk);
+    let one = f.tech(Color::Red, 1, Zone::Hand(A), vec![]);
+    let two_a = f.tech(Color::Blue, 2, Zone::Hand(A), vec![]);
+    let two_b = f.tech(Color::Green, 2, Zone::Hand(A), vec![]);
+    f.cards[usize::from(one.0)].symbols[0] = Symbol::Icon(Icon::Health);
+    f.cards[usize::from(two_a.0)].symbols[0] = Symbol::Icon(Icon::Concept);
+    f.cards[usize::from(two_b.0)].symbols[0] = Symbol::Icon(Icon::Authority);
+    for age in 1..=4 {
+        f.tech(Color::Purple, age, Zone::Deck(Deck::base(age)), vec![]);
+    }
+    let pos = f.position();
+    let mut game = Game::seeded(pos.clone(), Expansions::UNSEEN, 41).unwrap();
+    let mut context = Context::new(A);
+    context.controller = B;
+    game.start(
+        Operation::ExecuteEffect {
+            card: quackery,
+            effect: 1,
+            boxed: BoxedValues::default(),
+        },
+        context,
+    )
+    .unwrap();
+
+    // Step 1: B chooses age-2 first.
+    let mut events = Vec::new();
+    let first_menu = decision(&mut game, &mut events);
+    assert_eq!(first_menu.player, B);
+    assert_eq!(
+        first_menu.options,
+        vec![
+            Alternative::BlindMove {
+                verb: Verb::Return,
+                source: Zone::Hand(A),
+                back: Deck::base(1),
+            },
+            Alternative::BlindMove {
+                verb: Verb::Return,
+                source: Zone::Hand(A),
+                back: Deck::base(2),
+            },
+        ]
+    );
+    let mut manual = game.clone();
+    manual.shortcuts_disabled = true;
+
+    game.choose(1).unwrap();
+    manual.choose(1).unwrap();
+
+    // The first returned age-2 card is revealed before the second choice, and
+    // both age-1 and age-2 remain available in the second menu.
+    let second_menu = decision(&mut game, &mut events);
+    let mut manual_events = Vec::new();
+    let manual_second = decision(&mut manual, &mut manual_events);
+    assert!(events.iter().any(|e| matches!(e, Event::Revealed { .. })));
+    assert_eq!(second_menu, manual_second);
+    assert_eq!(
+        second_menu.options,
+        vec![
+            Alternative::BlindMove {
+                verb: Verb::Return,
+                source: Zone::Hand(A),
+                back: Deck::base(1),
+            },
+            Alternative::BlindMove {
+                verb: Verb::Return,
+                source: Zone::Hand(A),
+                back: Deck::base(2),
+            },
+        ]
+    );
+
+    // Every path matches unrestricted play (no reduction while blind verify can
+    // inform the second choice).
+    assert_eq!(compare(game), (2, 2));
+
+    // When the executor sees their own hand, no blind reveal occurs and ByOrigin
+    // still reduces (3 paths vs 6 manual paths: {1,2a}, {1,2b}, {2a,2b} plus
+    // same-deck order of {2a,2b} -> 4 vs 6).
+    let mut own = Game::seeded(pos, Expansions::UNSEEN, 41).unwrap();
+    start_effect(&mut own, quackery, 1, A, A);
+    assert_eq!(compare(own), (4, 6));
+
+    // When only 2 cards are in A's hand, both must return (`all_must_go`) with
+    // no later choice to inform, so foreign controller B still gets 0 decisions.
+    let mut f2 = Fixture::default();
+    let quackery2 = f2.card("U042", Zone::Junk);
+    f2.tech(Color::Red, 1, Zone::Hand(A), vec![]);
+    f2.tech(Color::Blue, 2, Zone::Hand(A), vec![]);
+    f2.tech(Color::Purple, 1, Zone::Deck(Deck::base(1)), vec![]);
+    let mut two_only = Game::seeded(f2.position(), Expansions::UNSEEN, 43).unwrap();
+    let mut ctx2 = Context::new(A);
+    ctx2.controller = B;
+    two_only
+        .start(
+            Operation::ExecuteEffect {
+                card: quackery2,
+                effect: 1,
+                boxed: BoxedValues::default(),
+            },
+            ctx2,
+        )
+        .unwrap();
+    assert_eq!(compare(two_only), (1, 2));
+}

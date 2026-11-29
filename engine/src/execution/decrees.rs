@@ -75,9 +75,10 @@ impl Game {
         }
     }
 
-    /// Reduce Rivalry's score-return choices when every candidate is unaliased,
-    /// no Figure observes returns or score membership, and no blind origin
-    /// deck has duplicate cards (preserving exact native RNG streams).
+    /// Reduce Rivalry's score-return choices when every candidate is unaliased
+    /// and no Figure observes returns or score membership. Each intact blind
+    /// back cohort still uses the native sampler, so cross-deck orders have
+    /// the same distribution and RNG count.
     fn reduce_decree_score_returns(
         &self,
         progress: &mut DecreeProgress,
@@ -97,18 +98,8 @@ impl Game {
             ],
             context,
             false,
-        ) || targets.iter().any(|target| {
-            target.physical != score_zone
-                || (!self.position.can_view(target.physical, context.controller)
-                    && targets
-                        .iter()
-                        .filter(|other| {
-                            other.physical == target.physical
-                                && self.origin_group(**other) == self.origin_group(*target)
-                        })
-                        .count()
-                        > 1)
-        }) {
+        ) || targets.iter().any(|target| target.physical != score_zone)
+        {
             return;
         }
         let visited = progress.visited.len() as u8;

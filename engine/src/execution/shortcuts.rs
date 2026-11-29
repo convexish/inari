@@ -549,6 +549,7 @@ impl Game {
                     // one: only the order is at stake (X-Ray's "any number").
                     if (!all_must_go && !quota)
                         || targets.len() > free
+                        || self.verified_blind_informs_later_choice(batch, targets, all_must_go)
                         || targets.iter().any(|target| {
                             !Self::unaliased(*target)
                                 || !matches!(target.physical, Zone::Hand(_) | Zone::Forecast(_))
@@ -601,30 +602,18 @@ impl Game {
                         && demander_pile
                         && context.demander == context.executor)
                     || !targets.iter().all(|&target| Self::unaliased(target))
-                    || targets.iter().any(|target| {
-                        // Reordering two blind picks of one back could assign
-                        // different RNG words to different deck positions.
-                        // Hands and score piles are unordered, so there the
-                        // picks land in the same place in any order.
-                        batch.to == Destination::Deck
-                            && !self.position.can_view(target.physical, context.controller)
-                            && targets
-                                .iter()
-                                .filter(|other| {
-                                    other.physical == target.physical
-                                        && self.origin_group(**other) == self.origin_group(*target)
-                                })
-                                .count()
-                                > 1
-                    })
                     || (!all_must_go && !quota)
+                    || self.verified_blind_informs_later_choice(batch, targets, all_must_go)
                 {
                     return;
                 }
-                // Distinct origin groups commute; every same-group order and
-                // every quota subset stays a real choice. Hands and score
-                // piles are unordered, so when the chooser sees every
-                // candidate, one canonical order remains (each subset once).
+                // Distinct origin groups commute (including duplicate blind
+                // backs: each intact cohort still uses the native sampler, so
+                // every cross-deck order has the same distribution and RNG
+                // count); every same-group order and every quota subset stays
+                // a real choice. Hands and score piles are unordered, so when
+                // the chooser sees every candidate, one canonical order
+                // remains (each subset once).
                 let unordered = batch.to != Destination::Deck
                     && targets
                         .iter()
@@ -751,6 +740,53 @@ impl Game {
     pub(super) fn origin_group(&self, target: Target) -> (u8, u8) {
         let deck = self.position.card(target.card).origin_deck();
         (deck.age, deck.set as u8)
+    }
+
+    /// Whether any origin group in `targets` presents more than one distinct
+    /// menu option (two known cards, a known card and a blind cohort, or blind
+    /// cohorts from distinct zones), creating a real same-deck ordering choice.
+    fn has_same_deck_choice(&self, batch: &MoveAll, targets: &[Target]) -> bool {
+        #[derive(PartialEq, Eq)]
+        enum DeckOption {
+            Known(CardId),
+            Blind(Zone),
+            Hidden(CardId),
+        }
+        let option_of = |target: Target| match self.batch_descriptor(batch, target) {
+            TargetDescriptor::Known { card, .. } => DeckOption::Known(card),
+            _ => match self.batch_blind_back(batch, target) {
+                Some((source, _)) => DeckOption::Blind(source),
+                None => DeckOption::Hidden(target.card),
+            },
+        };
+        targets.iter().enumerate().any(|(i, &first)| {
+            let group = self.origin_group(first);
+            let opt = option_of(first);
+            targets[i + 1..]
+                .iter()
+                .any(|&other| self.origin_group(other) == group && option_of(other) != opt)
+        })
+    }
+
+    /// Whether a verified blind move can reveal a hidden card before a later
+    /// choice in this batch (for example Quackery under a foreign controller
+    /// who cannot see the executor's hand: probing one back reveals its icons
+    /// before choosing the second card).
+    fn verified_blind_informs_later_choice(
+        &self,
+        batch: &MoveAll,
+        targets: &[Target],
+        all_must_go: bool,
+    ) -> bool {
+        batch.verify
+            && targets.iter().any(|&target| {
+                matches!(
+                    self.batch_descriptor(batch, target),
+                    TargetDescriptor::Hidden { .. }
+                )
+            })
+            && (!all_must_go
+                || (batch.to == Destination::Deck && self.has_same_deck_choice(batch, targets)))
     }
 
     /// The order a batch menu lists a card and an origin floor measures it

@@ -289,31 +289,52 @@ fn assert_returns(menu: &Decision, count: usize) {
 
 #[test]
 fn foreign_controller_cannot_distinguish_hidden_front_permutations() {
-    let make = |reverse| {
-        let (mut f, card, hand) = fixture(&[1, 1, 2]);
-        if reverse {
-            f.placements
-                .swap(usize::from(hand[0].0), usize::from(hand[1].0));
+    for reacting in [false, true] {
+        let make = |reverse| {
+            let (mut f, card, hand) = fixture(&[1, 1, 2]);
+            if reacting {
+                f.figure(Figure::JamesClerkMaxwell, Zone::Board(A, Color::Blue));
+                for _ in 0..3 {
+                    f.tech(Color::Yellow, 8, Zone::Deck(Deck::base(8)), vec![]);
+                }
+            }
+            if reverse {
+                f.placements
+                    .swap(usize::from(hand[0].0), usize::from(hand[1].0));
+            }
+            let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+            let mut context = Context::new(A);
+            context.controller = B;
+            start(&mut game, card, context);
+            game
+        };
+        let mut first = make(false);
+        let mut second = make(true);
+        let menu = decision(&mut first, &mut Vec::new());
+        assert_eq!(menu, decision(&mut second, &mut Vec::new()));
+        assert_eq!(menu.player, B);
+        if reacting {
+            assert!(menu.options.iter().all(|o| matches!(
+                o,
+                Alternative::BlindMove {
+                    verb: Verb::Return,
+                    source: Zone::Hand(A),
+                    ..
+                }
+            )));
+        } else {
+            // The return phase auto-completes without exposing fronts; the
+            // first menu belongs to Satellites' later clause.
+            assert!(menu.options.iter().all(|o| !matches!(
+                o,
+                Alternative::BlindMove {
+                    verb: Verb::Return,
+                    ..
+                }
+            )));
+            assert_eq!(first.rng, second.rng);
         }
-        let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
-        let mut context = Context::new(A);
-        context.controller = B;
-        start(&mut game, card, context);
-        game
-    };
-    let mut first = make(false);
-    let mut second = make(true);
-    let menu = decision(&mut first, &mut Vec::new());
-    assert_eq!(menu, decision(&mut second, &mut Vec::new()));
-    assert_eq!(menu.player, B);
-    assert!(menu.options.iter().all(|o| matches!(
-        o,
-        Alternative::BlindMove {
-            verb: Verb::Return,
-            source: Zone::Hand(A),
-            ..
-        }
-    )));
+    }
 }
 
 #[test]

@@ -143,3 +143,47 @@ fn war_uses_effective_board_value_for_battleship_yamato() {
     );
     assert_eq!(compare(game), (2, 11));
 }
+
+#[test]
+fn rivalry_commutes_duplicate_blind_backs_and_maxwell_restores_them() {
+    // 3 cards total (2 Base [1] + 1 Base [2]): all 3 must return -> 0 choices
+    // (1 path vs 3 manual paths), exact fixed-seed oracle match.
+    let mut f = Fixture::default();
+    f.tech(Color::Red, 1, Zone::Score(B), vec![]);
+    f.tech(Color::Blue, 1, Zone::Score(B), vec![]);
+    f.tech(Color::Green, 2, Zone::Score(B), vec![]);
+    let mut game = Game::seeded(f.position(), Expansions::FIGURES, 31).unwrap();
+    issue(&mut game, Decree::Rivalry);
+    assert_eq!(compare(game), (1, 3));
+
+    // 4 cards (2 Base [1] + 2 Base [2]), return 3: auto-takes the forced first
+    // Base [1], then offers 1 choice ({2x1, 1x2} vs {1x1, 2x2}) -> 2 paths vs
+    // 6 manual paths; James Clerk Maxwell restores all 6.
+    for maxwell in [false, true] {
+        let mut f = Fixture::default();
+        f.tech(Color::Red, 1, Zone::Score(B), vec![]);
+        f.tech(Color::Blue, 1, Zone::Score(B), vec![]);
+        f.tech(Color::Green, 2, Zone::Score(B), vec![]);
+        f.tech(Color::Yellow, 2, Zone::Score(B), vec![]);
+        if maxwell {
+            f.figure(Figure::JamesClerkMaxwell, Zone::Board(B, Color::Blue));
+            for _ in 0..4 {
+                f.tech(Color::Purple, 8, Zone::Deck(Deck::base(8)), vec![]);
+            }
+        }
+        let mut game = Game::seeded(f.position(), Expansions::FIGURES, 37).unwrap();
+        issue(&mut game, Decree::Rivalry);
+        let mut manual = game.clone();
+        manual.shortcuts_disabled = true;
+        let reduced = outcomes(game, 0);
+        let manual = outcomes(manual, 0);
+        if maxwell {
+            assert_eq!(reduced.len(), manual.len());
+            assert_eq!(reduced, manual);
+        } else {
+            assert_eq!(reduced.len(), 2);
+            assert_eq!(manual.len(), 6);
+            assert!(reduced.iter().all(|o| manual.contains(o)));
+        }
+    }
+}

@@ -878,44 +878,92 @@ fn laser_blind_supply_duplicates_keep_native_rng_and_private_sampled_continuatio
             }
         }
         let mut game = start(f, card, 0, if reacting { EF } else { E });
-        let mut events = vec![];
-        let m = menu(&mut game, &mut events);
-        assert_eq!(m.options.len(), 2);
-        assert!(m.options.iter().all(|a| matches!(
-            a,
-            Alternative::BlindMove {
-                verb: Verb::Return,
-                source: Zone::AvailableAchievements,
-                ..
-            }
-        )));
-        for seed in 0..12 {
-            for mut world in [
-                game.determinize(A, seed).unwrap(),
-                game.sample_world(A, seed).unwrap().world,
-            ] {
-                let m = menu(&mut world, &mut vec![]);
-                let index = m.options.iter().position(|a| matches!(a, Alternative::BlindMove { back, .. } if *back == Deck::base(3))).unwrap();
-                let mut expected = world.rng.clone();
-                expected.next_u64();
-                expected.next_u64();
-                world.choose(index).unwrap();
-                let mut events = vec![];
-                finish(&mut world, &mut events, |_| 0);
-                assert_eq!(world.rng, expected);
-                for c in &candidates {
-                    assert_eq!(world.position.locate(*c), Some(Zone::Deck(Deck::base(3))));
+        if reacting {
+            let mut events = vec![];
+            let m = menu(&mut game, &mut events);
+            assert_eq!(m.options.len(), 2);
+            assert!(m.options.iter().all(|a| matches!(
+                a,
+                Alternative::BlindMove {
+                    verb: Verb::Return,
+                    source: Zone::AvailableAchievements,
+                    ..
                 }
-                for c in &others {
-                    assert_eq!(world.position.locate(*c), Some(Zone::Deck(Deck::base(4))));
+            )));
+            for seed in 0..12 {
+                for mut world in [
+                    game.determinize(A, seed).unwrap(),
+                    game.sample_world(A, seed).unwrap().world,
+                ] {
+                    let m = menu(&mut world, &mut vec![]);
+                    let index = m
+                        .options
+                        .iter()
+                        .position(|a| {
+                            matches!(a, Alternative::BlindMove { back, .. } if *back == Deck::base(3))
+                        })
+                        .unwrap();
+                    let mut expected = world.rng.clone();
+                    expected.next_u64();
+                    expected.next_u64();
+                    world.choose(index).unwrap();
+                    let mut events = vec![];
+                    finish(&mut world, &mut events, |_| 0);
+                    assert_eq!(world.rng, expected);
+                    for c in &candidates {
+                        assert_eq!(world.position.locate(*c), Some(Zone::Deck(Deck::base(3))));
+                    }
+                    for c in &others {
+                        assert_eq!(world.position.locate(*c), Some(Zone::Deck(Deck::base(4))));
+                    }
+                    assert!(reveals(&events).is_empty());
+                    assert_eq!(drawn(&events).len(), 4);
                 }
-                assert!(reveals(&events).is_empty());
-                assert_eq!(drawn(&events).len(), if reacting { 4 } else { 0 });
             }
+            compare_paths(game, Some(false));
+        } else {
+            // Without a return-watching Figure, distinct decks commute even
+            // with duplicate blind cohorts: 0 decisions, both native RNG words
+            // preserved, and the canonical path matches unrestricted play.
+            let mut expected = game.rng.clone();
+            expected.next_u64();
+            expected.next_u64();
+            let mut full = game.clone();
+            full.shortcuts_disabled = true;
+            let mut direct = game.clone();
+            let mut events = vec![];
+            assert_eq!(
+                advance(&mut direct, &mut events),
+                Status::Complete(ReturnValue::Unit)
+            );
+            assert_eq!(direct.rng, expected);
+            for c in &candidates {
+                assert_eq!(direct.position.locate(*c), Some(Zone::Deck(Deck::base(3))));
+            }
+            for c in &others {
+                assert_eq!(direct.position.locate(*c), Some(Zone::Deck(Deck::base(4))));
+            }
+            assert!(reveals(&events).is_empty());
+            assert!(drawn(&events).is_empty());
+            for seed in 0..12 {
+                for world in [
+                    direct.determinize(A, seed).unwrap(),
+                    direct.sample_world(A, seed).unwrap().world,
+                ] {
+                    assert!(world.position.check_conservation());
+                }
+            }
+            let reduced = paths(game, vec![], 0);
+            let full = paths(full, vec![], 0);
+            assert_eq!(reduced.len(), 1);
+            assert!(full.len() > 1);
+            assert!(
+                full.iter().any(|f| {
+                    f.outcome == reduced[0].outcome && f.chronological == reduced[0].chronological
+                }),
+                "canonical path must occur unchanged in unrestricted play"
+            );
         }
-        // Once each remaining back is a singleton, cross-deck commutation can
-        // resume. Both native random words must first stay with their cohort.
-        compare_paths(game, reacting.then_some(false));
     }
 }
 

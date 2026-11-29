@@ -355,6 +355,7 @@ fn rivalry_hidden_menus_group_public_backs_and_do_not_disclose_swapped_fronts() 
             f.tech(color, 1, Zone::Score(B), vec![]);
         }
         f.tech(Color::Green, 2, Zone::Score(B), vec![]);
+        f.tech(Color::Yellow, 2, Zone::Score(B), vec![]);
         let mut game = Game::seeded(f.position(), Expansions::FIGURES, 42).unwrap();
         issue(&mut game, Decree::Rivalry, A);
         let menu = decision(&mut game, &mut Vec::new());

@@ -20,7 +20,7 @@ test-only `shortcuts_disabled` oracle plays the unrestricted menus.
 | Kind | Reduction |
 |---|---|
 | `LowestFirst` | Take the lowest card. A policy, not an equivalence (Oars). |
-| `ByOrigin { descending, quota }` | Cards bound for different decks/piles commute: one origin group at a time, or with a quota a floor that reaches every subset by exactly one path. Same-deck return orders stay real. |
+| `ByOrigin { descending, quota }` | Cards bound for different decks/piles commute: one origin group at a time, or with a quota a floor that reaches every subset by exactly one path. Same-deck return orders stay real; face-down cards of the same back in one pile are sampled randomly as a group, so returning face-down cards to different decks still commutes. |
 | `ByColor` | Board placements of different colours commute; same-colour orders stay real. |
 | `DeckTop` | A whole deck to junk or a score pile: take the physical top. |
 | `AnyOrder` | Every order is equivalent: take the first candidate, only while every remaining candidate must move. |
