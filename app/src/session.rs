@@ -1240,6 +1240,9 @@ mod tests {
                 echoes: true,
                 figures: mode & 1 != 0,
                 cities: mode & 2 != 0,
+                sims: 0,
+                temperature: 0.0,
+                elo: Some(strength::GREEDY_ELO),
                 ..Default::default()
             };
             let mut game = Game::open(&settings, false, Some(7)).unwrap();
