@@ -208,12 +208,13 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
+        let (sims, temperature) = strength::setting(1200);
         Self {
             resume: String::new(),
             human: 0,
-            sims: 0,
-            temperature: 0.0,
-            elo: Some(strength::GREEDY_ELO),
+            sims,
+            temperature,
+            elo: Some(1200),
             random_expansions: true,
             echoes: false,
             figures: false,
@@ -1405,7 +1406,7 @@ mod tests {
         // Settings saved before the strength setting keep their hand-set strength.
         let legacy: Settings = serde_json::from_str(r#"{"sims":256}"#).unwrap();
         assert_eq!((legacy.elo, legacy.sims), (None, 256));
-        assert_eq!(Settings::default().elo, Some(strength::GREEDY_ELO));
+        assert_eq!(Settings::default().elo, Some(1200));
         // Random play (0 Elo) has an infinite temperature, which JSON writes
         // as null; it reads back rather than discarding the whole setup.
         let random = Settings {
