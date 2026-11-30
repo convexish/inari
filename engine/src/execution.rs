@@ -1623,6 +1623,9 @@ pub struct Game {
     /// Martian Internet plays its printed subgame ([`Game::with_subgames`])
     /// rather than ending the game in a draw. Search worlds never do.
     subgames: bool,
+    /// Per-seat toggle disabling monotone subset-order canonicalization
+    /// ([`Game::with_free_subset_order`]).
+    free_subset_order: [bool; 2],
     /// The game this subgame suspended, frozen until the subgame ends
     /// (`None` in an ordinary game). Shared, so cloning a simulation inside a
     /// subgame never copies its parent.
@@ -1682,6 +1685,7 @@ impl Game {
             inspecting: false,
             narrated: false,
             subgames: false,
+            free_subset_order: [false; 2],
             parent: None,
             #[cfg(test)]
             shortcuts_disabled: false,
@@ -1697,6 +1701,23 @@ impl Game {
     pub fn with_narration(mut self) -> Self {
         self.narrated = true;
         self
+    }
+
+    /// Skip monotone order canonicalization for `free[player.index()]` in
+    /// `retain_window`, `reduce_decree_score_returns`, `reduce_exchange_order`,
+    /// visible `GroupSelection`s, and `reduce_mandatory_claim_order`. Forced
+    /// whole-pile shortcuts stay active; search worlds canonicalize after the root.
+    pub fn with_free_subset_order(mut self, free: [bool; 2]) -> Self {
+        self.free_subset_order = free;
+        self
+    }
+
+    pub fn free_subset_order(&self) -> [bool; 2] {
+        self.free_subset_order
+    }
+
+    pub(super) fn canonicalize_subsets(&self, controller: Player) -> bool {
+        !self.free_subset_order[controller.index()]
     }
 
     /// Advance fixture timing only between completed invocations. A free

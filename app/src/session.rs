@@ -332,9 +332,15 @@ struct Play {
 
 impl Play {
     /// `subgames`: Martian Internet's printed rule rather than the draw variant.
-    fn new(expansions: Expansions, seed: u64, subgames: bool) -> Result<Self, String> {
+    fn new(
+        expansions: Expansions,
+        seed: u64,
+        subgames: bool,
+        free_subset_order: [bool; 2],
+    ) -> Result<Self, String> {
         Ok(Self {
-            m: Match::with_subgames(expansions, seed, subgames).map_err(|e| e.to_string())?,
+            m: Match::with_options(expansions, seed, subgames, free_subset_order)
+                .map_err(|e| e.to_string())?,
             movers: Vec::new(),
             worker: None,
             net: None,
@@ -342,16 +348,16 @@ impl Play {
     }
 
     /// Gives the AI seat the built-in network.
-    fn with_net(mut self, settings: &Settings) -> Self {
-        if !settings.two_player {
+    fn with_net(mut self, two_player: bool) -> Self {
+        if !two_player {
             self.net = Some(BUILTIN_NET.clone());
         }
         self
     }
 
     /// What the status line names the AI.
-    fn model_name(&self, settings: &Settings) -> String {
-        if settings.two_player {
+    fn model_name(&self, two_player: bool) -> String {
+        if two_player {
             "2-player".into()
         } else {
             builtin_name()
@@ -364,7 +370,12 @@ impl Play {
             return Err("Not an Inari save.".into());
         }
         let record = Record::from_text(text).map_err(|e| e.to_string())?;
-        let mut play = Self::new(record.expansions, record.seed, record.subgames)?;
+        let mut play = Self::new(
+            record.expansions,
+            record.seed,
+            record.subgames,
+            record.free_subset_order,
+        )?;
         for &step in &record.steps {
             play.apply(step)?;
         }
@@ -414,25 +425,49 @@ fn fresh_path(seed: u64) -> PathBuf {
 
 impl Game {
     pub fn open(settings: &Settings, resume: bool, seed: Option<u64>) -> Result<Self, String> {
-        let (play, seed, path) = if resume {
+        let (play, seed, path, human, two_player) = if resume {
             let path = PathBuf::from(settings.resume.trim());
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let play = Play::from_text(&text)?.with_net(settings);
+            let play = Play::from_text(&text)?;
+            // Restore seat and mode from the save so an AI seat never gets free menus.
+            let (human, two_player) = match play.m.record().free_subset_order {
+                [true, false] => (0, false),
+                [false, true] => (1, false),
+                [true, true] => (settings.human, true),
+                [false, false] => (settings.human, settings.two_player),
+            };
+            let play = play.with_net(two_player);
             let seed = play.m.record().seed;
-            (play, seed, path)
+            (play, seed, path, human, two_player)
         } else {
             let seed = seed.unwrap_or_else(|| fresh_seed(None));
-            let play =
-                Play::new(settings.expansions(), seed, settings.artifacts)?.with_net(settings);
-            (play, seed, fresh_path(seed))
+            let free_subset_order = if settings.two_player {
+                [true, true]
+            } else {
+                [settings.human == 0, settings.human == 1]
+            };
+            let play = Play::new(
+                settings.expansions(),
+                seed,
+                settings.artifacts,
+                free_subset_order,
+            )?
+            .with_net(settings.two_player);
+            (
+                play,
+                seed,
+                fresh_path(seed),
+                settings.human,
+                settings.two_player,
+            )
         };
-        let model_name = play.model_name(settings);
+        let model_name = play.model_name(two_player);
         let mut g = Self {
             play,
             seed,
             path,
-            human: settings.human,
-            two_player: settings.two_player,
+            human,
+            two_player,
             auto_switch: settings.auto_switch,
             sims: settings.sims,
             temperature: settings.temperature,
@@ -1001,7 +1036,8 @@ mod tests {
         if var("INARI_MIDGAME_ECHOES", 0) == 1 {
             expansions = expansions.union(Expansions::ECHOES);
         }
-        let mut game = Play::new(expansions, var("INARI_MIDGAME_SEED", 5), false).unwrap();
+        let mut game =
+            Play::new(expansions, var("INARI_MIDGAME_SEED", 5), false, [false; 2]).unwrap();
         let steps = var("INARI_MIDGAME_STEPS", 120) as usize;
         while game.m.record().steps.len() < steps || game.m.to_move().map(engine::index) != Some(0)
         {
@@ -1177,6 +1213,112 @@ mod tests {
         assert_eq!(backs(&[a, c]), backs(&[c, b]));
         assert_eq!(backs(&[a]), "E1");
     }
+    #[test]
+    fn resume_restores_human_seat_and_two_player_mode_from_save() {
+        let p1_settings = Settings {
+            human: 0,
+            two_player: false,
+            ..Default::default()
+        };
+        let p1_game = Game::open(&p1_settings, false, Some(101)).unwrap();
+        assert_eq!(p1_game.play.m.record().free_subset_order, [true, false]);
+        for mismatched in [
+            Settings {
+                resume: p1_game.path.to_string_lossy().into(),
+                human: 1,
+                two_player: false,
+                ..Default::default()
+            },
+            Settings {
+                resume: p1_game.path.to_string_lossy().into(),
+                human: 1,
+                two_player: true,
+                ..Default::default()
+            },
+        ] {
+            let resumed = Game::open(&mismatched, true, None).unwrap();
+            assert_eq!(resumed.human, 0);
+            assert!(!resumed.two_player);
+            assert_eq!(resumed.model_name, builtin_name());
+            assert!(!resumed.random_ai());
+            assert_eq!(resumed.play.m.record().free_subset_order, [true, false]);
+        }
+        std::fs::remove_file(&p1_game.path).unwrap();
+
+        let p2_settings = Settings {
+            human: 1,
+            two_player: false,
+            ..Default::default()
+        };
+        let p2_game = Game::open(&p2_settings, false, Some(102)).unwrap();
+        assert_eq!(p2_game.play.m.record().free_subset_order, [false, true]);
+        for mismatched in [
+            Settings {
+                resume: p2_game.path.to_string_lossy().into(),
+                human: 0,
+                two_player: false,
+                ..Default::default()
+            },
+            Settings {
+                resume: p2_game.path.to_string_lossy().into(),
+                human: 0,
+                two_player: true,
+                ..Default::default()
+            },
+        ] {
+            let resumed = Game::open(&mismatched, true, None).unwrap();
+            assert_eq!(resumed.human, 1);
+            assert!(!resumed.two_player);
+            assert_eq!(resumed.model_name, builtin_name());
+            assert!(!resumed.random_ai());
+            assert_eq!(resumed.play.m.record().free_subset_order, [false, true]);
+        }
+        std::fs::remove_file(&p2_game.path).unwrap();
+
+        let two_p_settings = Settings {
+            two_player: true,
+            auto_switch: false,
+            ..Default::default()
+        };
+        let two_p_game = Game::open(&two_p_settings, false, Some(103)).unwrap();
+        assert_eq!(two_p_game.play.m.record().free_subset_order, [true, true]);
+        let resumed = Game::open(
+            &Settings {
+                resume: two_p_game.path.to_string_lossy().into(),
+                two_player: false,
+                human: 0,
+                ..Default::default()
+            },
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(resumed.two_player);
+        assert_eq!(resumed.model_name, "2-player");
+        assert!(resumed.play.net.is_none());
+        assert_eq!(resumed.play.m.record().free_subset_order, [true, true]);
+        std::fs::remove_file(&two_p_game.path).unwrap();
+
+        let legacy_path = fresh_path(104);
+        write_text(&legacy_path, "inari-next-record 1\nmode base\nseed 104\n").unwrap();
+        let resumed = Game::open(
+            &Settings {
+                resume: legacy_path.to_string_lossy().into(),
+                human: 1,
+                two_player: false,
+                ..Default::default()
+            },
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resumed.human, 1);
+        assert!(!resumed.two_player);
+        assert_eq!(resumed.play.m.record().free_subset_order, [false, false]);
+        assert!(!resumed.random_ai());
+        std::fs::remove_file(&legacy_path).unwrap();
+    }
+
     #[test]
     fn rejects_invalid_launch_options() {
         for args in [

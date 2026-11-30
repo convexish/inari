@@ -24,6 +24,7 @@ fn prefix(record: &Record, steps: usize) -> Record {
         expansions: record.expansions,
         seed: record.seed,
         subgames: record.subgames,
+        free_subset_order: record.free_subset_order,
         steps: record.steps[..steps].to_vec(),
     }
 }
@@ -139,6 +140,7 @@ fn malformed_text_and_unknown_or_wrong_mode_codes_are_errors() {
         expansions: Expansions::BASE,
         seed: 0,
         subgames: false,
+        free_subset_order: [false; 2],
         steps: vec![Step::Action(Action::Meld {
             card: CardId(u16::MAX),
         })],
@@ -536,4 +538,39 @@ fn a_match_with_subgames_tags_the_subgame_events_a_duel_counts() {
     assert_eq!(started[0].1, 1);
     assert_eq!(ended[0].1, 1);
     assert!(0 < started[0].0 && started[0].0 < ended[0].0 && ended[0].0 <= k as usize);
+}
+
+#[test]
+fn free_subset_order_record_round_trips_and_preserves_through_undo() {
+    for (seats, expected_header) in [
+        ([false, false], None),
+        ([true, false], Some("free-subset-order p1")),
+        ([false, true], Some("free-subset-order p2")),
+        ([true, true], Some("free-subset-order both")),
+    ] {
+        let mut session = Match::with_options(Expansions::BASE, 5, false, seats).unwrap();
+        assert_eq!(session.game().free_subset_order(), seats);
+        assert_eq!(session.record().free_subset_order, seats);
+        for step in 0..6 {
+            let pick = session.random_step(100 + step).unwrap();
+            session.apply(pick).unwrap();
+        }
+        let text = session.record().to_text().unwrap();
+        match expected_header {
+            Some(line) => assert!(text.lines().any(|l| l == line), "{text}"),
+            None => assert!(!text.contains("free-subset-order"), "{text}"),
+        }
+        let decoded = Record::from_text(&text).unwrap();
+        assert_eq!(decoded, *session.record());
+        let replayed = Match::from_record(&decoded).unwrap();
+        assert_same(&replayed, &session);
+        let mut undone = session.clone();
+        undone.undo_to(2).unwrap();
+        assert_eq!(undone.record().free_subset_order, seats);
+        assert_eq!(undone.game().free_subset_order(), seats);
+    }
+    assert!(matches!(
+        Record::from_text("inari-next-record 1\nmode base\nseed 0\nfree-subset-order invalid\n"),
+        Err(SessionError::InvalidRecord { line: 4, .. })
+    ));
 }

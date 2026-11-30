@@ -102,6 +102,10 @@ impl Game {
         {
             return;
         }
+        let required = usize::from(remaining).min(targets.len());
+        if required < targets.len() && !self.canonicalize_subsets(context.controller) {
+            return;
+        }
         let visited = progress.visited.len() as u8;
         let since = previous_ordered_since.unwrap_or(visited);
         let floor = if visited > since {
@@ -112,21 +116,16 @@ impl Game {
         } else {
             None
         };
-        let required = usize::from(remaining).min(targets.len());
-        let mut keys: Vec<u32> = targets
-            .iter()
-            .map(|target| self.display_key(target.card, false, false))
-            .collect();
-        keys.sort_unstable();
-        let keep = |target: &Target| {
-            let own = self.display_key(target.card, false, false);
-            let suffix = keys.len() - keys.partition_point(|&other| other < own);
-            floor.is_none_or(|floor| own >= floor) && suffix >= required
-        };
-        if !targets.iter().any(keep) {
+        if !Self::retain_monotone_suffix(
+            targets,
+            floor,
+            required,
+            required > 0,
+            |id| self.display_key(id, false, false),
+            |_| false,
+        ) {
             return;
         }
-        targets.retain(keep);
         progress.ordered_since = Some(since);
     }
 

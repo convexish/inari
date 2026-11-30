@@ -6,6 +6,7 @@ pub(super) struct ExchangeSelection {
     counts: [Option<u16>; 2],
     zones: [LogicalZone; 2],
     selected: [Vec<Target>; 2],
+    ordered_since: [Option<usize>; 2],
     side: usize,
     context: Context,
     regs: Regs,
@@ -21,6 +22,7 @@ impl ExchangeSelection {
             counts: _,
             zones: _,
             selected,
+            ordered_since: _,
             side: _,
             context,
             regs,
@@ -198,6 +200,7 @@ impl Game {
                     Vec::new()
                 },
             ],
+            ordered_since: [None; 2],
             side: 0,
             context,
             regs,
@@ -266,7 +269,7 @@ impl Game {
                     },
                 )?
             };
-            self.reduce_exchange_order(&selection, &mut targets);
+            self.reduce_exchange_order(&mut selection, &mut targets);
             if targets.is_empty() {
                 selection.side += 1;
                 continue;
@@ -436,6 +439,7 @@ impl Game {
                 counts,
                 zones,
                 selected,
+                ordered_since: [None; 2],
                 side: 0,
                 context: plan.context,
                 regs: Regs::EMPTY,
@@ -471,12 +475,13 @@ impl Game {
     /// freezes the same plan. Keep one canonical order of each counted subset
     /// while no reaction can run during selection and the chooser sees every
     /// candidate in its own pile. Hidden picks keep their native sampling.
-    fn reduce_exchange_order(&self, selection: &ExchangeSelection, targets: &mut Vec<Target>) {
+    fn reduce_exchange_order(&self, selection: &mut ExchangeSelection, targets: &mut Vec<Target>) {
+        let side = selection.side;
+        let previous_ordered_since = selection.ordered_since[side].take();
         #[cfg(test)]
         if self.shortcuts_disabled {
             return;
         }
-        let side = selection.side;
         let Some(count) = selection.counts[side] else {
             return;
         };
@@ -508,18 +513,26 @@ impl Game {
             // Proper subsets can be canonicalized when every public back is
             // unique: then no sampling stream depends on the selection order.
             // Mixed duplicate-back subsets retain their native order choices.
+            if !self.canonicalize_subsets(selection.context.controller) {
+                return;
+            }
             let cohort: Vec<_> = targets.iter().chain(&selection.selected[side]).collect();
             if cohort.iter().enumerate().all(|(index, target)| {
                 cohort[..index]
                     .iter()
                     .all(|other| back(other) != back(target))
             }) {
+                let visited = selection.selected[side].len();
+                let since = previous_ordered_since.unwrap_or(visited);
                 targets.sort_by_key(|target| (back(target).age, back(target).set));
-                if let Some(last) = selection.selected[side].last() {
+                if visited > since
+                    && let Some(last) = selection.selected[side].last()
+                {
                     let floor = (back(last).age, back(last).set);
                     targets.retain(|target| (back(target).age, back(target).set) > floor);
                 }
                 targets.truncate(targets.len().saturating_sub(remaining) + 1);
+                selection.ordered_since[side] = Some(since);
             }
             return;
         }
@@ -536,8 +549,15 @@ impl Game {
             return;
         }
         let remaining = usize::from(count) - selection.selected[side].len();
+        if remaining < targets.len() && !self.canonicalize_subsets(selection.context.controller) {
+            return;
+        }
         let needed_in_tier = remaining.min(targets.len());
-        if let Some(last) = selection.selected[side].last() {
+        let visited = selection.selected[side].len();
+        let since = previous_ordered_since.unwrap_or(visited);
+        if visited > since
+            && let Some(last) = selection.selected[side].last()
+        {
             let pile = self.position.cards(last.physical);
             let last_index = pile.iter().position(|&card| card == last.card).unwrap();
             let last_value = self.position.value(last.card);
@@ -548,6 +568,7 @@ impl Game {
         }
         let choices = targets.len().saturating_sub(needed_in_tier) + 1;
         targets.truncate(choices);
+        selection.ordered_since[side] = Some(since);
     }
 
     pub(super) fn start_exchange_plan(

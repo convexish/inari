@@ -82,13 +82,25 @@ impl GroupSelection {
 
     /// Exact groups admit only picks that can still complete the prerequisite.
     fn completable(&self, position: &Position, selected: &mut Vec<Target>) -> bool {
+        self.completable_from(position, selected, None)
+    }
+
+    fn completable_from(
+        &self,
+        position: &Position,
+        selected: &mut Vec<Target>,
+        min_card: Option<CardId>,
+    ) -> bool {
         if self.flexible || self.constraint.is_none() || selected.len() == usize::from(self.size) {
             return true;
         }
         for &target in &self.candidates {
+            if min_card.is_some_and(|floor| target.card <= floor) {
+                continue;
+            }
             if self.accepts(position, selected, target) {
                 selected.push(target);
-                let complete = self.completable(position, selected);
+                let complete = self.completable_from(position, selected, Some(target.card));
                 selected.pop();
                 if complete {
                     return true;
@@ -113,12 +125,12 @@ impl Game {
         regs: Regs,
     ) -> Result<(), Error> {
         let mut candidates = self.select(from, context, regs, Excluded::default())?;
-        let canonical = candidates
+        let all_visible = candidates
             .iter()
             .all(|target| self.position.can_view(target.physical, context.controller));
         // Values are on backs. Colors are not: do not turn an exact-group
         // availability or completion menu into a hidden-front oracle.
-        if !canonical
+        if !all_visible
             && matches!(
                 constraint,
                 Some(GroupConstraint::SameValueDifferentColors | GroupConstraint::SameColor)
@@ -126,9 +138,10 @@ impl Game {
         {
             return Err(Error::Unsupported("private filtered card selection"));
         }
-        if canonical {
+        if all_visible {
             candidates.sort_by_key(|target| target.card);
         }
+        let canonical = all_visible && self.canonicalize_subsets(context.controller);
         self.frames
             .push(Frame::SelectGroup(Box::new(GroupSelection {
                 step,

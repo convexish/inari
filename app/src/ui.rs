@@ -4194,6 +4194,8 @@ impl App {
                         Ok(g) => {
                             let settings = &mut self.settings;
                             self.fields.seed = fresh_seed(Some(g.seed)).to_string();
+                            settings.human = g.human;
+                            settings.two_player = g.two_player;
                             settings.echoes = g.view.echoes;
                             settings.figures = g.view.figures;
                             settings.cities = g.view.cities;

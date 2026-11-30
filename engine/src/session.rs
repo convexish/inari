@@ -30,6 +30,8 @@ pub struct Record {
     /// Martian Internet plays its printed subgame ([`Game::with_subgames`])
     /// instead of the draw variant.
     pub subgames: bool,
+    /// Per-seat free subset pick order ([`Game::with_free_subset_order`]).
+    pub free_subset_order: [bool; 2],
     pub steps: Vec<Step>,
 }
 
@@ -138,11 +140,22 @@ impl Match {
 
     /// With `subgames`, Martian Internet plays its printed subgame.
     pub fn with_subgames(expansions: Expansions, seed: u64, subgames: bool) -> Result<Self, Error> {
+        Self::with_options(expansions, seed, subgames, [false; 2])
+    }
+
+    /// With `subgames` and per-seat `free_subset_order`.
+    pub fn with_options(
+        expansions: Expansions,
+        seed: u64,
+        subgames: bool,
+        free_subset_order: [bool; 2],
+    ) -> Result<Self, Error> {
         // A match keeps a log, so it narrates turn and Dogma starts.
         let mut game = deal(expansions, seed)?
             .with_tracking()?
             .with_narration()
-            .with_subgames(subgames);
+            .with_subgames(subgames)
+            .with_free_subset_order(free_subset_order);
         let mut events = Vec::new();
         let prompt = advance(&mut game, &mut events)?;
         Ok(Self {
@@ -151,6 +164,7 @@ impl Match {
                 expansions,
                 seed,
                 subgames,
+                free_subset_order,
                 steps: Vec::new(),
             },
             prompt,
@@ -217,7 +231,12 @@ impl Match {
     }
 
     pub fn from_record(record: &Record) -> Result<Self, Error> {
-        let mut session = Self::with_subgames(record.expansions, record.seed, record.subgames)?;
+        let mut session = Self::with_options(
+            record.expansions,
+            record.seed,
+            record.subgames,
+            record.free_subset_order,
+        )?;
         for &step in &record.steps {
             session.apply(step)?;
         }
@@ -231,6 +250,7 @@ impl Match {
             expansions: self.record.expansions,
             seed: self.record.seed,
             subgames: self.record.subgames,
+            free_subset_order: self.record.free_subset_order,
             steps: prefix.to_vec(),
         };
         *self = Self::from_record(&record)?;
@@ -305,6 +325,12 @@ impl Record {
         if self.subgames {
             text.push_str("martian-internet printed\n");
         }
+        match self.free_subset_order {
+            [false, false] => {}
+            [true, false] => text.push_str("free-subset-order p1\n"),
+            [false, true] => text.push_str("free-subset-order p2\n"),
+            [true, true] => text.push_str("free-subset-order both\n"),
+        }
         for (index, step) in self.steps.iter().enumerate() {
             let (name, card) = match step {
                 Step::Choice(choice) => {
@@ -358,6 +384,8 @@ impl Record {
         let game = deal(expansions, seed)?;
         let mut steps = Vec::new();
         let mut subgames = false;
+        let mut free_subset_order = [false; 2];
+        let mut saw_free_order = false;
         for (index, line) in lines.enumerate() {
             let number = index + 4;
             let fields: Vec<_> = line.split_whitespace().collect();
@@ -365,6 +393,21 @@ impl Record {
                 // Optional, before any step: Martian Internet's printed rule.
                 ["martian-internet", "printed"] if steps.is_empty() && !subgames => {
                     subgames = true;
+                    continue;
+                }
+                ["free-subset-order", seats] if steps.is_empty() && !saw_free_order => {
+                    free_subset_order = match *seats {
+                        "p1" => [true, false],
+                        "p2" => [false, true],
+                        "both" => [true, true],
+                        _ => {
+                            return Err(record_error(
+                                number,
+                                "expected free-subset-order p1, p2 or both",
+                            ));
+                        }
+                    };
+                    saw_free_order = true;
                     continue;
                 }
                 ["choice", value] => Step::Choice(
@@ -407,6 +450,7 @@ impl Record {
             expansions,
             seed,
             subgames,
+            free_subset_order,
             steps,
         })
     }

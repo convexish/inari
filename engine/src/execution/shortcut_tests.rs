@@ -724,3 +724,362 @@ fn a_karma_execution_names_its_figure_as_the_cause() {
         ]
     );
 }
+
+#[test]
+fn free_subset_order_disables_proper_subset_canonicalization_only_for_enabled_seat() {
+    let pick_card = |menu: &Decision, target: CardId| -> Option<usize> {
+        menu.options.iter().position(|opt| match opt {
+            Alternative::Move {
+                target: TargetDescriptor::Known { card, .. },
+                ..
+            }
+            | Alternative::Select {
+                target: TargetDescriptor::Known { card, .. },
+            } => *card == target,
+            _ => false,
+        })
+    };
+
+    // MoveAll proper subset
+    let mut f = Fixture::default();
+    let trigger = f.tech(
+        Color::Blue,
+        1,
+        Zone::Board(A, Color::Blue),
+        vec![Instruction::Move(Move {
+            verb: Verb::Return,
+            from: Selector::Hand(Who::Executor),
+            to: Destination::Deck,
+            amount: Amount::Batch {
+                limit: Some(Expr::Const(3)),
+                stop: Stop::AnyTime,
+                per_color: false,
+                frozen: false,
+            },
+            shortcut: Some(Shortcut::ByOrigin {
+                descending: false,
+                quota: true,
+            }),
+            verify: false,
+            when: None,
+            reveal_if_empty: None,
+            keep: None,
+            by: None,
+        })],
+    );
+    let c1 = f.tech(Color::Red, 1, Zone::Hand(A), vec![]);
+    let c2 = f.tech(Color::Yellow, 2, Zone::Hand(A), vec![]);
+    let c3 = f.tech(Color::Green, 3, Zone::Hand(A), vec![]);
+    let c4 = f.tech(Color::Purple, 4, Zone::Hand(A), vec![]);
+
+    let pos = f.position();
+    let mut free = Game::new(pos.clone(), Expansions::BASE)
+        .unwrap()
+        .with_free_subset_order([true, false]);
+    free.self_execute(trigger, Context::new(A)).unwrap();
+    let Status::Decision(menu1) = free.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected first return choice");
+    };
+    assert!(pick_card(&menu1, c4).is_some());
+    free.choose(pick_card(&menu1, c4).unwrap()).unwrap();
+    let Status::Decision(menu2) = free.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected second return choice");
+    };
+    assert!(
+        pick_card(&menu2, c1).is_some()
+            && pick_card(&menu2, c2).is_some()
+            && pick_card(&menu2, c3).is_some(),
+        "free_subset_order seat should be able to pick earlier cards after picking a later one"
+    );
+
+    let mut canon = Game::new(pos, Expansions::BASE)
+        .unwrap()
+        .with_free_subset_order([false, true]);
+    canon.self_execute(trigger, Context::new(A)).unwrap();
+    let Status::Decision(cmenu1) = canon.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected first canonical return choice");
+    };
+    canon.choose(pick_card(&cmenu1, c4).unwrap()).unwrap();
+    let status = canon.advance(512, &mut Vec::new()).unwrap();
+    assert!(
+        matches!(status, Status::Complete(_)),
+        "canonical seat's monotone floor should disallow earlier cards after c4: {status:?}"
+    );
+
+    // Forced whole-pile batch
+    let mut f_all = Fixture::default();
+    let trigger_all = f_all.tech(
+        Color::Blue,
+        1,
+        Zone::Board(A, Color::Blue),
+        vec![Instruction::Move(Move {
+            verb: Verb::Return,
+            from: Selector::Hand(Who::Executor),
+            to: Destination::Deck,
+            amount: Amount::Batch {
+                limit: None,
+                stop: Stop::Never,
+                per_color: false,
+                frozen: false,
+            },
+            shortcut: Some(Shortcut::ByOrigin {
+                descending: false,
+                quota: false,
+            }),
+            verify: false,
+            when: None,
+            reveal_if_empty: None,
+            keep: None,
+            by: None,
+        })],
+    );
+    f_all.tech(Color::Red, 1, Zone::Hand(A), vec![]);
+    f_all.tech(Color::Yellow, 2, Zone::Hand(A), vec![]);
+    f_all.tech(Color::Green, 3, Zone::Hand(A), vec![]);
+    let mut forced = Game::new(f_all.position(), Expansions::BASE)
+        .unwrap()
+        .with_free_subset_order([true, true]);
+    forced.self_execute(trigger_all, Context::new(A)).unwrap();
+    assert!(
+        matches!(
+            forced.advance(512, &mut Vec::new()).unwrap(),
+            Status::Complete(_)
+        ),
+        "forced whole-pile shortcut should stay active even for free_subset_order seats"
+    );
+
+    // GroupSelection
+    let mut fg = Fixture::default();
+    let g1 = fg.tech(Color::Red, 2, Zone::Hand(A), vec![]);
+    let g2 = fg.tech(Color::Yellow, 2, Zone::Hand(A), vec![]);
+    let g3 = fg.tech(Color::Green, 2, Zone::Hand(A), vec![]);
+    let source = fg.add(Card::from_code("E033").unwrap(), Zone::Junk);
+
+    let gpos = fg.position();
+    let mut gfree = Game::new(gpos.clone(), Expansions::ECHOES)
+        .unwrap()
+        .with_free_subset_order([true, false]);
+    gfree
+        .start(
+            Operation::ExecuteEffect {
+                card: source,
+                effect: 0,
+                boxed: BoxedValues::ZERO,
+            },
+            Context::new(A),
+        )
+        .unwrap();
+    let Status::Decision(gm1) = gfree.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected group pick 1");
+    };
+    assert!(pick_card(&gm1, g3).is_some());
+    gfree.choose(pick_card(&gm1, g3).unwrap()).unwrap();
+    let Status::Decision(gm2) = gfree.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected group pick 2");
+    };
+    assert!(
+        pick_card(&gm2, g1).is_some() && pick_card(&gm2, g2).is_some(),
+        "free_subset_order should allow picking lower CardIds after g3"
+    );
+
+    let mut gcanon = Game::new(gpos, Expansions::ECHOES).unwrap();
+    gcanon
+        .start(
+            Operation::ExecuteEffect {
+                card: source,
+                effect: 0,
+                boxed: BoxedValues::ZERO,
+            },
+            Context::new(A),
+        )
+        .unwrap();
+    let Status::Decision(cgm1) = gcanon.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected canonical group pick 1");
+    };
+    assert!(
+        pick_card(&cgm1, g3).is_none(),
+        "canonical group should withhold g3 as first pick"
+    );
+
+    // Frozen MoveAll sampling and search
+    let mut ff = Fixture::default();
+    let ftrigger = ff.tech(
+        Color::Blue,
+        1,
+        Zone::Board(A, Color::Blue),
+        vec![Instruction::Move(Move {
+            verb: Verb::Return,
+            from: Selector::Hand(Who::Executor),
+            to: Destination::Deck,
+            amount: Amount::Batch {
+                limit: Some(Expr::Const(2)),
+                stop: Stop::Never,
+                per_color: false,
+                frozen: true,
+            },
+            shortcut: Some(Shortcut::ByOrigin {
+                descending: false,
+                quota: true,
+            }),
+            verify: false,
+            when: None,
+            reveal_if_empty: None,
+            keep: None,
+            by: None,
+        })],
+    );
+    let fc1 = ff.tech(Color::Red, 1, Zone::Hand(A), vec![]);
+    let fc2 = ff.tech(Color::Yellow, 2, Zone::Hand(A), vec![]);
+    let fc3 = ff.tech(Color::Green, 3, Zone::Hand(A), vec![]);
+    let mut frozen_root = Game::new(ff.position(), Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap()
+        .with_free_subset_order([true, false]);
+    frozen_root.self_execute(ftrigger, Context::new(A)).unwrap();
+    let Status::Decision(root_menu) = frozen_root.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected frozen MoveAll decision");
+    };
+    assert_eq!(root_menu.options.len(), 3);
+    assert!(pick_card(&root_menu, fc3).is_some());
+
+    let mut sampled = frozen_root.sample_world(A, 99).unwrap().world;
+    assert_eq!(sampled.free_subset_order(), [false, false]);
+    let Status::Decision(sampled_menu) = sampled.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected sampled root decision");
+    };
+    assert_eq!(
+        sampled_menu.options, root_menu.options,
+        "sampled world must keep all real root options for a free-order seat"
+    );
+    let report = frozen_root
+        .search(crate::SearchConfig {
+            iterations: 24,
+            rollout_actions: 0,
+            seed: 7,
+            ..crate::SearchConfig::default()
+        })
+        .unwrap();
+    assert_eq!(report.moves.len(), 3);
+    assert!(
+        report.moves.iter().all(|m| m.visits > 0),
+        "search must visit every real root option, got {:?}",
+        report.moves
+    );
+    assert!(pick_card(&sampled_menu, fc1).is_some());
+    assert!(pick_card(&sampled_menu, fc2).is_some());
+
+    // Exchange free-order root into canonical sampled world
+    let mut fe = Fixture::default();
+    let ex_trigger = fe.tech(
+        Color::Blue,
+        1,
+        Zone::Board(A, Color::Blue),
+        vec![Instruction::Exchange(ExchangeStep {
+            left: Selector::Hand(Who::Executor),
+            right: Selector::Score(Who::Executor),
+            counts: &[Some(Expr::Const(3)), Some(Expr::Const(1))],
+            optional: false,
+        })],
+    );
+    let e1 = fe.tech(Color::Red, 2, Zone::Hand(A), vec![]);
+    let e2 = fe.tech(Color::Yellow, 2, Zone::Hand(A), vec![]);
+    let e3 = fe.tech(Color::Green, 2, Zone::Hand(A), vec![]);
+    let e4 = fe.tech(Color::Purple, 2, Zone::Hand(A), vec![]);
+    let es = fe.tech(Color::Blue, 3, Zone::Score(A), vec![]);
+    let mut ex_root = Game::new(fe.position(), Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap()
+        .with_free_subset_order([true, false]);
+    ex_root.self_execute(ex_trigger, Context::new(A)).unwrap();
+    let Status::Decision(ex_menu) = ex_root.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected exchange root decision");
+    };
+    assert_eq!(ex_menu.options.len(), 4);
+    let mut ex_sampled = ex_root.sample_world(A, 17).unwrap().world;
+    assert_eq!(ex_sampled.free_subset_order(), [false, false]);
+    let pick_e4 = pick_card(&ex_menu, e4).unwrap();
+    ex_sampled.choose(pick_e4).unwrap();
+    let Status::Decision(ex_menu2) = ex_sampled.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected canonical 2nd exchange pick after out-of-order root pick");
+    };
+    assert_eq!(ex_menu2.options.len(), 2);
+    assert!(pick_card(&ex_menu2, e1).is_some() && pick_card(&ex_menu2, e2).is_some());
+    ex_sampled
+        .choose(pick_card(&ex_menu2, e1).unwrap())
+        .unwrap();
+    let Status::Decision(ex_menu3) = ex_sampled.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected canonical 3rd exchange pick");
+    };
+    assert_eq!(ex_menu3.options.len(), 2);
+    assert!(pick_card(&ex_menu3, e2).is_some() && pick_card(&ex_menu3, e3).is_some());
+    ex_sampled
+        .choose(pick_card(&ex_menu3, e3).unwrap())
+        .unwrap();
+    assert!(matches!(
+        ex_sampled.advance(512, &mut Vec::new()).unwrap(),
+        Status::Complete(_)
+    ));
+    assert!(ex_sampled.position().cards(Zone::Hand(A)).contains(&es));
+    assert_eq!(ex_sampled.position().cards(Zone::Score(A)).len(), 3);
+
+    // Foreseen Artificial Heart (reduce_mandatory_claim_order)
+    let mut fh = Fixture::default();
+    fh.add(Card::from_code("E102").unwrap(), Zone::Forecast(A));
+    let promotion = fh.tech(Color::Red, 11, Zone::Hand(A), vec![]);
+    let a2 = fh.tech(Color::Red, 2, Zone::AvailableAchievements, vec![]);
+    let a3 = fh.tech(Color::Yellow, 3, Zone::AvailableAchievements, vec![]);
+    let a4 = fh.tech(Color::Green, 4, Zone::AvailableAchievements, vec![]);
+    let hpos = fh.position();
+
+    let mut hfree = Game::new(hpos.clone(), Expansions::ECHOES)
+        .unwrap()
+        .with_tracking()
+        .unwrap()
+        .with_free_subset_order([true, false]);
+    hfree
+        .take_action(Action::Meld { card: promotion }, ActionKind::Regular)
+        .unwrap();
+    let Status::Decision(hm1) = hfree.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected free-order claim choice on foreseen Artificial Heart");
+    };
+    assert_eq!(
+        hm1.options.len(),
+        3,
+        "free seat should see all three eligible ages: {:?}",
+        hm1.options
+    );
+    let mut hsampled = hfree.sample_world(A, 5).unwrap().world;
+    assert_eq!(hsampled.free_subset_order(), [false, false]);
+    let Status::Decision(hsm1) = hsampled.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected sampled Artificial Heart root decision");
+    };
+    assert_eq!(hsm1.options, hm1.options);
+    let pick_age4 = hm1
+        .options
+        .iter()
+        .position(|opt| matches!(opt, Alternative::BlindMove { back, .. } if back.age == 4))
+        .unwrap();
+    hfree.choose(pick_age4).unwrap();
+    let Status::Decision(hm2) = hfree.advance(512, &mut Vec::new()).unwrap() else {
+        panic!("expected second free-order claim choice");
+    };
+    assert_eq!(hm2.options.len(), 2);
+    assert_eq!(hfree.position().cards(Zone::Achievements(A)), &[a4]);
+
+    let mut hcanon = Game::new(hpos, Expansions::ECHOES)
+        .unwrap()
+        .with_free_subset_order([false, true]);
+    hcanon
+        .take_action(Action::Meld { card: promotion }, ActionKind::Regular)
+        .unwrap();
+    assert!(matches!(
+        hcanon.advance(512, &mut Vec::new()).unwrap(),
+        Status::Complete(_)
+    ));
+    assert_eq!(
+        hcanon.position().cards(Zone::Achievements(A)),
+        &[a2, a3, a4]
+    );
+}

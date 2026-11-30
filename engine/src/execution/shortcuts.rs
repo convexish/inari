@@ -16,6 +16,9 @@ impl Game {
         if self.shortcuts_disabled {
             return;
         }
+        if !self.canonicalize_subsets(context.controller) {
+            return;
+        }
         if step.verb != Verb::Achieve
             || step.to != Destination::Achievements(Who::Executor)
             || step.from.claim_score_factor().is_none()
@@ -828,6 +831,31 @@ impl Game {
         self.retain_window(batch, targets, key, previous_ordered_since);
     }
 
+    /// Prune `targets` to a monotone suffix over `key`, returning `false`
+    /// without mutating `targets` if `must_keep_one` would be violated.
+    pub(super) fn retain_monotone_suffix(
+        targets: &mut Vec<Target>,
+        floor: Option<u32>,
+        suffix_required: usize,
+        must_keep_one: bool,
+        key: impl Fn(CardId) -> u32,
+        bypass_floor: impl Fn(&Target) -> bool,
+    ) -> bool {
+        let mut keys: Vec<u32> = targets.iter().map(|target| key(target.card)).collect();
+        keys.sort_unstable();
+        let keep = |target: &Target| {
+            let own = key(target.card);
+            let suffix = keys.len() - keys.partition_point(|&other| other < own);
+            (floor.is_none_or(|floor| own >= floor) || bypass_floor(target))
+                && suffix >= suffix_required
+        };
+        if must_keep_one && !targets.iter().any(keep) {
+            return false;
+        }
+        targets.retain(keep);
+        true
+    }
+
     /// The window over any monotone key: a floor at the last card passed
     /// over, and suffix capacity measured by the same key. Ties count toward
     /// the suffix, so a colour key keeps a colour's other cards available
@@ -839,16 +867,17 @@ impl Game {
         key: impl Fn(CardId) -> u32,
         previous_ordered_since: Option<u16>,
     ) {
+        let required = self.batch_required(batch, targets);
+        if required < targets.len() && !self.canonicalize_subsets(batch.context.controller) {
+            return;
+        }
         let visited = batch.visited.len() as u16;
         let since = previous_ordered_since.unwrap_or(visited);
         let floor = if visited > since {
-            batch.visited.last().map_or(0, |id| key(id.inner))
+            batch.visited.last().map(|id| key(id.inner))
         } else {
-            0
+            None
         };
-        let mut keys: Vec<u32> = targets.iter().map(|target| key(target.card)).collect();
-        keys.sort_unstable();
-        let required = self.batch_required(batch, targets);
         let quotas = batch.quotas.filter(|_| !batch.stop.any_time());
         if let Some(quotas) = quotas {
             // A per-value batch must leave, at or above the card it moves,
@@ -877,19 +906,12 @@ impl Game {
         // The floor binds the cards the chooser passed over. One that joined
         // since the last menu (a card drawn mid-batch, an uncovered top) was
         // never declined, so it stays on offer wherever it sorts.
-        let keep = |target: &Target| {
-            let own = key(target.card);
-            let suffix = keys.len() - keys.partition_point(|&other| other < own);
-            (own >= floor || !batch.seen.contains(&target.card))
-                && (quotas.is_some() || suffix >= required)
-        };
-        // If every candidate fell to the window while the batch must still
-        // move a card, the floor no longer proves anything: keep the full
-        // menu rather than end it early.
-        if required > 0 && !targets.iter().any(keep) {
+        let suffix_req = if quotas.is_some() { 0 } else { required };
+        if !Self::retain_monotone_suffix(targets, floor, suffix_req, required > 0, key, |target| {
+            !batch.seen.contains(&target.card)
+        }) {
             return;
         }
-        targets.retain(keep);
         // A failed guard clears this marker before ordinary choices. A newly
         // proved suffix therefore never inherits an unrestricted prefix's floor.
         batch.ordered_since = Some(since);

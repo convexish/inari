@@ -281,6 +281,7 @@ impl Game {
             // A simulation treats Martian Internet as a draw and a subgame's
             // end as the game's end; it never rejoins a parent.
             subgames: false,
+            free_subset_order: self.free_subset_order,
             parent: None,
             #[cfg(test)]
             shortcuts_disabled: self.shortcuts_disabled,
@@ -330,6 +331,8 @@ impl Game {
         world.refresh_blind_choice_groups()?;
         world.refresh_move_selected_menu()?;
         world.refresh_blind_operation_groups()?;
+        // Canonicalize subsequent simulation decisions after rebuilding the root menu.
+        world.free_subset_order = [false; 2];
         // Decisions/completions already clear mandatory-loop history. Never
         // copy an omniscient earlier hidden world into a simulation's witness:
         // the world above starts with none.
