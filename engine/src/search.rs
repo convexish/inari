@@ -533,6 +533,43 @@ impl Tree {
         self.forced || self.finished == self.config.iterations
     }
 
+    /// Whether the most-visited root move can no longer be caught or tied by
+    /// any other move in the remaining simulations.
+    ///
+    /// Stopping once `decided()` returns `true` selects the provably identical
+    /// move as running to [`Tree::done`], because [`Tree::result`] chooses
+    /// strictly by highest visit count (strict `>` ensures no tie on visits
+    /// can occur). Callers that need full visit distributions or Q values
+    /// (such as training) should keep running until [`Tree::done`].
+    pub fn decided(&self) -> bool {
+        if self.done() {
+            return true;
+        }
+        if !self.leaves.is_empty() {
+            return false;
+        }
+        let remaining = self.config.iterations.saturating_sub(self.finished);
+        let root = &self.nodes[0];
+        let (mut best, mut second) = (0u32, 0u32);
+        for (option, key) in self.root_keys.iter().enumerate() {
+            if self.root_keys[..option].contains(key) {
+                continue;
+            }
+            let visits = root
+                .edges
+                .iter()
+                .find(|edge| edge.actor == self.player && edge.key == *key)
+                .map_or(0, |edge| edge.visits);
+            if visits >= best {
+                second = best;
+                best = visits;
+            } else if visits > second {
+                second = visits;
+            }
+        }
+        best > second.saturating_add(remaining)
+    }
+
     /// Run simulations until `limit` leaves wait for evaluation, a
     /// simulation selects a line through a node already waiting (the batch
     /// is then as wide as the tree can inform), or every simulation has

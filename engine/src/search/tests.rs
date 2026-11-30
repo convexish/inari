@@ -483,3 +483,125 @@ fn a_root_only_search_follows_the_network() {
         play(&mut game, legal[below(&mut rng, legal.len())]);
     }
 }
+
+#[test]
+fn decided_stops_early_with_the_exact_same_move_as_full_search() {
+    let net = net();
+    let mut game = Game::new_game(7, Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap();
+    let mut rng = Rng::new(7);
+    let mut checked = 0usize;
+    for step_idx in 0..40 {
+        if !live(&mut game) {
+            break;
+        }
+        let config = SearchConfig {
+            seed: step_idx as u64 + 1,
+            ..SearchConfig::learned(64)
+        };
+        let full = game.search_net(&net, config, 8).unwrap();
+        let mut tree = Tree::new(&game, config, true).unwrap();
+        while !tree.decided() {
+            if tree.select(8).unwrap() == 0 {
+                break;
+            }
+            // Mid-batch (leaves in flight) never claims decided.
+            assert!(!tree.decided());
+            let q: Vec<Vec<f32>> = tree.pending().map(|obs| net.q(obs).unwrap()).collect();
+            tree.resolve(&q).unwrap();
+        }
+        let early = tree.result().unwrap();
+        assert_eq!(early.step, full.step, "step {step_idx}");
+        if full.moves.len() > 1 {
+            checked += 1;
+        }
+        let legal = steps(&mut game);
+        play(&mut game, legal[below(&mut rng, legal.len())]);
+    }
+    assert!(checked > 0);
+
+    // On a clear decision (one move clearly stronger than the rest), `decided`
+    // stops right after half the budget and picks the same move as full search.
+    let mut clear_game = Game::new_game(7, Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap();
+    let mut clear_rng = Rng::new(7);
+    while live(&mut clear_game) {
+        let tree = Tree::new(&clear_game, SearchConfig::learned(64), true).unwrap();
+        if tree.root_keys.len() >= 2 && !tree.forced {
+            break;
+        }
+        let legal = steps(&mut clear_game);
+        play(&mut clear_game, legal[below(&mut clear_rng, legal.len())]);
+    }
+    let score_clear = |obs: &Observation| -> Vec<f32> {
+        (0..obs.options.len())
+            .map(|i| if i == 0 { 0.9 } else { -0.9 })
+            .collect()
+    };
+    let config = SearchConfig::learned(64);
+    let mut full_tree = Tree::new(&clear_game, config, true).unwrap();
+    while !full_tree.done() {
+        if full_tree.select(4).unwrap() == 0 {
+            break;
+        }
+        let q: Vec<Vec<f32>> = full_tree.pending().map(score_clear).collect();
+        full_tree.resolve(&q).unwrap();
+    }
+    let full = full_tree.result().unwrap();
+    let mut early_tree = Tree::new(&clear_game, config, true).unwrap();
+    while !early_tree.decided() {
+        if early_tree.select(4).unwrap() == 0 {
+            break;
+        }
+        let q: Vec<Vec<f32>> = early_tree.pending().map(score_clear).collect();
+        early_tree.resolve(&q).unwrap();
+    }
+    let early = early_tree.result().unwrap();
+    assert_eq!(early.step, full.step);
+    assert!(
+        early.iterations <= 40,
+        "expected early stop near half of 64, ran {} iterations",
+        early.iterations
+    );
+}
+
+#[test]
+fn decided_requires_strict_visit_lead_over_remaining_simulations() {
+    let mut game = Game::new_game(3, Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap();
+    let mut rng = Rng::new(3);
+    while live(&mut game) {
+        let tree = Tree::new(&game, SearchConfig::learned(100), true).unwrap();
+        if tree.root_keys.len() >= 2 && !tree.forced {
+            break;
+        }
+        let legal = steps(&mut game);
+        play(&mut game, legal[below(&mut rng, legal.len())]);
+    }
+    let mut tree = Tree::new(&game, SearchConfig::learned(100), true).unwrap();
+    // Create two distinct root edges and test the exact tie boundary:
+    // 50 visits vs 0 with 50 remaining can still tie (50-50), so not decided;
+    // 51 visits vs 0 with 49 remaining cannot be caught or tied, so decided.
+    let first = tree.root_keys[0].clone();
+    let second = tree
+        .root_keys
+        .iter()
+        .find(|&k| *k != first)
+        .unwrap()
+        .clone();
+    let actor = tree.player;
+    let e0 = tree.nodes[0].edge(actor, first);
+    let _e1 = tree.nodes[0].edge(actor, second);
+    tree.finished = 50;
+    tree.nodes[0].edges[e0].visits = 50;
+    assert!(!tree.decided());
+    tree.finished = 51;
+    tree.nodes[0].edges[e0].visits = 51;
+    assert!(tree.decided());
+}

@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inno_engine::{Expansions, Match, Net, Record, SearchConfig, Step};
+use inno_engine::{Expansions, Match, Net, Record, SearchConfig, SearchTree, Step};
 use serde::{Deserialize, Serialize};
 
 use super::engine;
@@ -725,6 +725,7 @@ impl Game {
         let temperature = self.temperature;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
         match thread::Builder::new()
             .name("inari-ai".into())
             .spawn(move || {
@@ -736,11 +737,12 @@ impl Game {
                         seed,
                         ..SearchConfig::learned(sims)
                     };
-                    m.search_net_step(&net, config, LEAF_BATCH)
-                        .ok()
+                    search_move(&m, &net, config, &worker_cancel)
                         .or_else(|| engine::greedy_step(&m, &net))
                 };
-                if let Some(step) = step.or_else(|| m.random_step(seed)) {
+                if !worker_cancel.load(Ordering::Acquire)
+                    && let Some(step) = step.or_else(|| m.random_step(seed))
+                {
                     let _ = tx.send(step);
                 }
             }) {
@@ -754,6 +756,28 @@ impl Game {
         }
         None
     }
+}
+
+/// Runs a learned search until the best move is provably decided or `cancel`
+/// is set. Stopping on [`SearchTree::decided`] never changes the chosen move
+/// relative to running all simulations.
+fn search_move(m: &Match, net: &Net, config: SearchConfig, cancel: &AtomicBool) -> Option<Step> {
+    let mut tree = SearchTree::new(m.game(), config, true).ok()?;
+    while !tree.decided() {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        if tree.select(LEAF_BATCH).ok()? == 0 {
+            break;
+        }
+        let q: Vec<Vec<f32>> = tree
+            .pending()
+            .map(|obs| net.q(obs))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        tree.resolve(&q).ok()?;
+    }
+    tree.result().ok().map(|r| r.step)
 }
 
 /// Writes a text save atomically: a temporary file, then a rename. Windows
