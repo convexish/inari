@@ -13,6 +13,10 @@ This repo has three main parts:
 Windows builds are on the [releases page](https://github.com/convexish/inari/releases).
 Unzip and run `inari.exe`; the AI is built in.
 
+To play in a web browser instead, go to <https://convexish.github.io/inari/>,
+or download `inari-<version>.html` from the releases page and open it. Games
+save in the browser.
+
 ## Building from source
 
 This repo uses [pixi](https://pixi.sh) for dependency management and tasks.
@@ -20,6 +24,7 @@ This repo uses [pixi](https://pixi.sh) for dependency management and tasks.
 ```sh
 pixi run play-app        # run the app from WSL
 pixi run build-windows   # cross-build inari.exe (from Linux or WSL)
+pixi run package-web     # build the browser version: target/inari-dev.html
 ```
 
 ## License

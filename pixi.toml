@@ -17,7 +17,14 @@ metadata = { cmd = "python scripts/card_metadata.py", description = "Regenerate 
 lab = { cmd = "cargo run --locked -q -p lab --profile lab --bin", description = "Run an experiment: pixi run lab <name> run [options] > lab/runs/<file>.csv (see lab/README.md)" }
 play-app = { cmd = "cargo run --locked -p inari --profile desktop --", description = "Run the app" }
 build-windows = { cmd = "cargo zigbuild --locked -p inari --profile desktop --target x86_64-pc-windows-gnu && echo target/x86_64-pc-windows-gnu/desktop/inari.exe", description = "Build the Windows app" }
+build-web = { cmd = "bash scripts/build_web.sh", description = "Build the web app into app/web/pkg (INARI_WASM_PROFILE=dist for the published build); serve app/web to play" }
 dist-windows = { cmd = "cargo zigbuild --locked -p inari --profile dist --target x86_64-pc-windows-gnu && echo target/x86_64-pc-windows-gnu/dist/inari.exe", description = "Build the Windows app to ship (smaller, slower to build)" }
+
+[tasks.package-web]
+description = "Bundle the shipped web app into one HTML file: target/inari-<version>.html"
+args = [{ arg = "version", default = "dev" }]
+env = { INARI_WASM_PROFILE = "dist" }
+cmd = "bash scripts/build_web.sh && python scripts/web_standalone.py target/wasm32-unknown-unknown/dist/inari.wasm target/inari-{{ version }}.html"
 
 [tasks.package-windows]
 description = "Zip the shipped Windows app: target/inari-<version>-windows.zip"

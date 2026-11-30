@@ -20,3 +20,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" "target/inari-${GITHUB_REF_NAME}-windows.zip" --title "Inari $GITHUB_REF_NAME" --generate-notes
+
+  # The browser version in one HTML file, attached to the release made above.
+  web:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.3
+      # The wasm-bindgen CLI must match the crate in Cargo.lock exactly.
+      - name: wasm-bindgen version
+        id: bindgen
+        run: echo "version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: pixi run package-web "$GITHUB_REF_NAME"
+        env:
+          INARI_VERSION: ${{ github.ref_name }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "target/inari-${GITHUB_REF_NAME}.html"
