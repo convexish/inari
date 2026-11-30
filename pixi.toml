@@ -7,11 +7,12 @@ platforms = ["linux-64"]
 python = "3.14.*"
 rust = "1.99.*"
 rust-std-x86_64-pc-windows-gnu = "1.99.*"
+rust-std-wasm32-unknown-unknown = "1.99.*"
 cargo-zigbuild = "*"
 zig = "*"
 
 [tasks]
-check = { cmd = "python scripts/card_metadata.py --check && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked", description = "Format, lint and test" }
+check = { cmd = "python scripts/card_metadata.py --check && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked -p inari --target wasm32-unknown-unknown -- -D warnings && cargo test --locked", description = "Format, lint and test" }
 metadata = { cmd = "python scripts/card_metadata.py", description = "Regenerate engine/src/catalog/*_metadata.rs from data/*.json" }
 lab = { cmd = "cargo run --locked -q -p lab --profile lab --bin", description = "Run an experiment: pixi run lab <name> run [options] > lab/runs/<file>.csv (see lab/README.md)" }
 play-app = { cmd = "cargo run --locked -p inari --profile desktop --", description = "Run the app" }

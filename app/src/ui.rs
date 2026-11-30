@@ -5,9 +5,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
-use eframe::egui::{self, CursorIcon, TextureHandle, ViewportCommand};
+#[cfg(not(target_arch = "wasm32"))]
+use eframe::egui::ViewportCommand;
+use eframe::egui::{self, CursorIcon, TextureHandle};
 use inno_engine::{Color as CardColor, Icon, Special, Splay};
 
 use super::faces::{
@@ -18,7 +22,9 @@ use super::gfx::{
     self, BLACK, Color, Face, H, Key as KeyCode, Rect, Vec2, W, draw_circle, draw_line,
     draw_rectangle, draw_rectangle_lines, rrect, vec2,
 };
-use super::session::{DATA_DIR, Game, Options, Settings, fresh_seed, parse_optional_seed};
+#[cfg(not(target_arch = "wasm32"))]
+use super::session::DATA_DIR;
+use super::session::{Game, Options, Settings, fresh_seed, parse_optional_seed};
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
@@ -802,7 +808,9 @@ struct View {
     /// While the hand's scrollbar is dragged: where on the thumb it was grabbed.
     hand_drag: Option<f32>,
     copied_at: Option<f64>,
+    #[cfg(not(target_arch = "wasm32"))]
     copying: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     copy_error: Option<String>,
     choices_page: usize,
     tab: usize,
@@ -3104,6 +3112,7 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
         }
     }
     if view.tab == 0 {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(pending) = &view.copying {
             let result = match pending.try_recv() {
                 Ok(result) => Some(result),
@@ -3120,16 +3129,20 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (copying, copy_failed) = (view.copying.is_some(), view.copy_error.is_some());
+        #[cfg(target_arch = "wasm32")]
+        let (copying, copy_failed) = (false, false);
         // "Copied" shows for a moment: keep painting until it goes.
         let copied = view.copied_at.is_some_and(|t| gfx::clock() - t < 1.5);
-        if copied || view.copying.is_some() {
+        if copied || copying {
             gfx::time();
         }
         let copy_rect = Rect::new(SIDE_X + SIDE_W - 100., TABS_Y, 100., 28.);
         if input.button(
-            if view.copying.is_some() {
+            if copying {
                 "Copying..."
-            } else if view.copy_error.is_some() {
+            } else if copy_failed {
                 "Copy failed"
             } else if copied {
                 "Copied"
@@ -3137,12 +3150,16 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
                 "Copy log"
             },
             copy_rect,
-            view.copying.is_none(),
+            !copying,
             Style::Secondary,
         ) {
             view.copied_at = None;
-            view.copy_error = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                view.copy_error = None;
+            }
             let text = log_text(game);
+            #[cfg(not(target_arch = "wasm32"))]
             if super::clipboard::is_wsl() {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 view.copying = Some(receiver);
@@ -3153,7 +3170,13 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
                 gfx::ctx().copy_text(text);
                 view.copied_at = Some(gfx::clock());
             }
+            #[cfg(target_arch = "wasm32")]
+            {
+                gfx::ctx().copy_text(text);
+                view.copied_at = Some(gfx::clock());
+            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if copy_rect.contains(input.mouse)
             && let Some(error) = &view.copy_error
         {
@@ -4208,7 +4231,11 @@ fn setup(
     draw_line(x, y, x + full, y, 1., pal().wire);
     y += 18.;
     label(
-        "Resume saved game (.txt — or drop a file)",
+        if cfg!(target_arch = "wasm32") {
+            "Resume saved game (browser autosave, or drop .txt)"
+        } else {
+            "Resume saved game (.txt — or drop a file)"
+        },
         x,
         y + 14.,
         14.,
@@ -4219,7 +4246,11 @@ fn setup(
     field_with_placeholder(
         "resume",
         &mut settings.resume,
-        "Path to saved game",
+        if cfg!(target_arch = "wasm32") {
+            "No saved game yet"
+        } else {
+            "Path to saved game"
+        },
         Rect::new(x, top, full - load_w - 10., 38.),
     );
     if input.button(
@@ -4233,24 +4264,35 @@ fn setup(
     None
 }
 
-/// The desktop app: the setup screen, then the table.
+/// The desktop/web app: the setup screen, then the table.
 pub struct App {
+    #[cfg(not(target_arch = "wasm32"))]
     options: Options,
     settings: Settings,
     fields: SetupFields,
     art: Art,
     game: Option<Game>,
+    #[cfg(not(target_arch = "wasm32"))]
     opening: Option<std::sync::mpsc::Receiver<Result<Game, String>>>,
+    #[cfg(target_arch = "wasm32")]
+    opening_web: Option<(bool, Option<u64>)>,
+    #[cfg(target_arch = "wasm32")]
+    dropped_save: Arc<Mutex<Option<Result<String, String>>>>,
     menu: bool,
     error: String,
     view: View,
     /// The theme egui's own widgets were last styled for.
     styled: Option<Theme>,
+    #[cfg(not(target_arch = "wasm32"))]
     smoke_frames: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     smoke_chose: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     smoke_started: Instant,
     /// The smoke test's screenshot, once written: Ok(steps) or the error.
+    #[cfg(not(target_arch = "wasm32"))]
     smoke_shot: Arc<Mutex<Option<Result<usize, String>>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     smoke_requested: bool,
     last_choice_count: usize,
     /// A game to open next frame: Some(resume).
@@ -4262,6 +4304,7 @@ impl App {
         gfx::install_fonts(&cc.egui_ctx);
         // The table scales itself to the window; Ctrl+/- zoom would fight it.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        #[cfg(not(target_arch = "wasm32"))]
         if super::clipboard::is_wsl() {
             cc.egui_ctx.add_plugin(CopyThroughWindows);
         }
@@ -4272,20 +4315,31 @@ impl App {
         };
         Self {
             request: options.start.then_some(options.resume),
+            #[cfg(not(target_arch = "wasm32"))]
             smoke_chose: options.resume,
+            #[cfg(not(target_arch = "wasm32"))]
             options,
             settings,
             fields,
             art: Art::default(),
             game: None,
+            #[cfg(not(target_arch = "wasm32"))]
             opening: None,
+            #[cfg(target_arch = "wasm32")]
+            opening_web: None,
+            #[cfg(target_arch = "wasm32")]
+            dropped_save: Arc::default(),
             menu: true,
             error: String::new(),
             view: View::default(),
             styled: None,
+            #[cfg(not(target_arch = "wasm32"))]
             smoke_frames: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             smoke_started: Instant::now(),
+            #[cfg(not(target_arch = "wasm32"))]
             smoke_shot: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             smoke_requested: false,
             last_choice_count: 0,
         }
@@ -4305,6 +4359,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
         if gfx::key_pressed(KeyCode::F11) {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
@@ -4323,6 +4378,7 @@ impl App {
                 gfx::drop_focus();
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if gfx::key_pressed(KeyCode::F12) {
             let _ = std::fs::create_dir_all(DATA_DIR);
             let path = std::path::Path::new(DATA_DIR).join("screenshot.png");
@@ -4332,6 +4388,8 @@ impl App {
                 }
             });
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
     }
 
     fn finish_open(&mut self, result: Result<Game, String>) {
@@ -4361,8 +4419,29 @@ impl App {
         }
     }
 
+    fn is_opening(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.opening.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.opening_web.is_some()
+        }
+    }
+
     /// Advances the game and its AI, and opens a requested game on a worker.
     fn update(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(result) = self.dropped_save.lock().unwrap().take() {
+            match result {
+                Ok(name) => {
+                    self.settings.resume = name;
+                    self.error.clear();
+                }
+                Err(message) => self.error = message,
+            }
+        }
         if let Some(g) = &mut self.game {
             let settings = &self.settings;
             if !self.menu && (g.sims != settings.sims || g.temperature != settings.temperature) {
@@ -4379,6 +4458,11 @@ impl App {
                 self.view.card_options = None;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((resume, seed)) = self.opening_web.take() {
+            let result = Game::open(&self.settings, resume, seed);
+            self.finish_open(result);
+        }
         // Load/replay on a worker too: long saves or slow disks never freeze the window.
         if let Some(resume) = self.request.take() {
             let seed = if resume {
@@ -4391,22 +4475,33 @@ impl App {
             match seed {
                 Err(message) => self.error = message,
                 Ok(seed) => {
-                    let s = self.settings.clone();
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    match std::thread::Builder::new()
-                        .name("play-app-load".into())
-                        .spawn(move || {
-                            let _ = tx.send(Game::open(&s, resume, seed));
-                        }) {
-                        Ok(_) => {
-                            self.opening = Some(rx);
-                            self.error = "Loading game and opponent...".into();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let s = self.settings.clone();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        match std::thread::Builder::new()
+                            .name("play-app-load".into())
+                            .spawn(move || {
+                                let _ = tx.send(Game::open(&s, resume, seed));
+                            }) {
+                            Ok(_) => {
+                                self.opening = Some(rx);
+                                self.error = "Loading game and opponent...".into();
+                            }
+                            Err(e) => self.error = format!("Could not load game: {e}"),
                         }
-                        Err(e) => self.error = format!("Could not load game: {e}"),
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        // Defer one frame so the loading message paints before
+                        // parsing the embedded network weights.
+                        self.opening_web = Some((resume, seed));
+                        self.error = "Loading game and opponent...".into();
                     }
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(rx) = &self.opening {
             match rx.try_recv() {
                 Ok(result) => {
@@ -4423,20 +4518,44 @@ impl App {
     }
 
     fn setup_screen(&mut self, ctx: &egui::Context, input: &Input) {
+        #[cfg(not(target_arch = "wasm32"))]
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             let path = file.path();
             if path.extension().is_some_and(|e| e == "json" || e == "txt") {
                 self.settings.resume = path.to_string_lossy().into();
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+            let path = file.path().to_path_buf();
+            if path.extension().is_some_and(|e| e == "json" || e == "txt") {
+                let name = path.to_string_lossy().into_owned();
+                let slot = self.dropped_save.clone();
+                let repaint_ctx = ctx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let outcome = match file.bytes_async().await {
+                        Ok(bytes) => match String::from_utf8(bytes) {
+                            Ok(text) => {
+                                super::session::store_dropped_save(&name, &text).map(|()| name)
+                            }
+                            Err(_) => Err("Dropped file is not valid UTF-8 text.".into()),
+                        },
+                        Err(err) => Err(format!("Could not read dropped file: {err}")),
+                    };
+                    *slot.lock().unwrap() = Some(outcome);
+                    repaint_ctx.request_repaint();
+                });
+            }
+        }
         let theme = self.settings.theme;
+        let busy = self.is_opening() || self.game.as_ref().is_some_and(Game::thinking);
         table_background(&self.art);
         let action = setup(
             &mut self.settings,
             input,
             &mut self.fields,
             self.game.is_some(),
-            self.opening.is_some() || self.game.as_ref().is_some_and(Game::thinking),
+            busy,
             &self.error,
         );
         // A theme applies at once and is remembered without starting a game.
@@ -4456,6 +4575,7 @@ impl App {
     }
 
     /// `--smoke-test`: play to a human decision, save a screenshot, quit.
+    #[cfg(not(target_arch = "wasm32"))]
     fn smoke(&mut self, ctx: &egui::Context) {
         let Some(path) = self.options.screenshot.clone() else {
             return;
@@ -4515,6 +4635,7 @@ impl App {
 }
 
 /// Saves a captured frame as a PNG.
+#[cfg(not(target_arch = "wasm32"))]
 fn save_screenshot(image: &egui::ColorImage, path: &std::path::Path) -> Result<(), String> {
     let [w, h] = image.size;
     gfx::write_png(path, w, h, image.as_raw())
@@ -4555,12 +4676,20 @@ impl eframe::App for App {
             }
         }
         let animating = gfx::end();
+        #[cfg(not(target_arch = "wasm32"))]
         self.smoke(&ctx);
         // egui paints again on any input. Between inputs, keep painting only
         // while something moves by itself: the AI, a load, a pulsing glow.
-        let busy = self.opening.is_some()
+        let busy = self.is_opening()
             || self.request.is_some()
             || self.game.as_ref().is_some_and(Game::waiting_on_ai);
+        #[cfg(target_arch = "wasm32")]
+        if busy {
+            ctx.request_repaint();
+        } else if animating {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if animating || busy {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -4578,8 +4707,10 @@ impl eframe::App for App {
 /// A plugin, so it runs at the end of egui's pass: selected labels copy
 /// there, after the app's own code. Plugins run in the order they are
 /// added, and egui adds its label selection before the app can add this.
+#[cfg(not(target_arch = "wasm32"))]
 struct CopyThroughWindows;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl egui::Plugin for CopyThroughWindows {
     fn debug_name(&self) -> &'static str {
         "copy-through-windows"

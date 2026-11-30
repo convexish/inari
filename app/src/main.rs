@@ -13,6 +13,7 @@ mod table;
 mod theme;
 mod ui;
 
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
 
 /// The release tag the build was made from (set by the release workflow), or
@@ -22,6 +23,7 @@ pub const VERSION: &str = match option_env!("INARI_VERSION") {
     None => "dev",
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     // Windows keeps setup, networks and saves beside the exe.
     if cfg!(windows)
@@ -65,6 +67,43 @@ fn main() {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast;
+
+    wasm_bindgen_futures::spawn_local(async {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Some(document) = window.document() else {
+            return;
+        };
+        let Some(canvas) = document
+            .get_element_by_id("inari-canvas")
+            .and_then(|el| el.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        else {
+            return;
+        };
+        let options = session::Options::web_default();
+        let result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| Ok(Box::new(ui::App::new(cc, options)))),
+            )
+            .await;
+        if let Some(loading) = document.get_element_by_id("inari-loading") {
+            match result {
+                Ok(()) => loading.remove(),
+                Err(error) => {
+                    loading
+                        .set_text_content(Some(&format!("Inari could not start WebGL: {error:?}")));
+                }
+            }
+        }
+    });
+}
+
 /// WSLg's compositor (Weston 9) segfaults when a native Wayland window is
 /// maximized from its Windows title bar, closing every window with it.
 /// Under WSL the table goes through XWayland; real Linux desktops such as
@@ -79,13 +118,14 @@ fn x11_under_wsl() -> Option<eframe::EventLoopBuilderHook> {
         })
     })
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
 fn x11_under_wsl() -> Option<eframe::EventLoopBuilderHook> {
     None
 }
 
 /// The Inari mark in Cloisonné as straight RGBA rows, for the window icon and
 /// the Windows file icon (`assets/inari.ico`).
+#[cfg(not(target_arch = "wasm32"))]
 fn mark(px: usize) -> Vec<u8> {
     let middle = theme::Theme::Cloisonne.palette().enamel.age[1];
     sprites::brand(px, middle).bytes()

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Inari</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141210;
+      color: #e6dac3;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #inari-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #inari-loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 2rem;
+      font-size: 1.1rem;
+      letter-spacing: 0.04em;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="inari-canvas"></canvas>
+  <div id="inari-loading">Loading Inari…</div>
+  <script type="module">
+    const canvas = document.getElementById("inari-canvas");
+    // Inari uses right-click to enlarge cards; keep the browser menu out of the way.
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    // The build writes the wasm's hash here; it versions the cached bundle.
+    fetch("./pkg/version.txt", { cache: "no-store" })
+      .then((response) => (response.ok ? response.text() : String(Date.now())))
+      .then((text) => {
+        const v = encodeURIComponent(text.trim());
+        return import(`./pkg/inari.js?v=${v}`).then(({ default: init }) =>
+          init({ module_or_path: `./pkg/inari_bg.wasm?v=${v}` }),
+        );
+      })
+      .catch((error) => {
+        const loading = document.getElementById("inari-loading");
+        if (loading) {
+          loading.textContent = `Could not load Inari WebAssembly: ${error}`;
+        }
+        console.error(error);
+      });
+  </script>
+</body>
+</html>

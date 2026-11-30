@@ -955,9 +955,14 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "inno-engine",
+ "js-sys",
  "png",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winit",
 ]
 

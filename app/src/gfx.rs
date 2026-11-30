@@ -498,6 +498,7 @@ pub fn command_down() -> bool {
 // -------------------------------------------------------------------- png
 
 /// Writes straight-alpha RGBA rows, top row first, as a PNG file.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_png(path: &std::path::Path, w: usize, h: usize, rgba: &[u8]) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);

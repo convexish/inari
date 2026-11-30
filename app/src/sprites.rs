@@ -1081,6 +1081,7 @@ pub fn brand_dots(middle: Rgba) -> Vec<((f32, f32), f32, Rgba)> {
 }
 
 /// The Inari mark as a sprite, for the window and file icons.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn brand(px: usize, middle: Rgba) -> Pixmap {
     let size = px as f32;
     let mut pm = Pixmap::new(px, px);

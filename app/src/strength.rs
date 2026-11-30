@@ -112,6 +112,7 @@ pub fn to_slider(sims: usize, temperature: f64) -> f32 {
 }
 
 /// Reads an Elo for CLI `--elo`; empty keeps a hand-set strength.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_elo(text: &str) -> Result<Option<u32>, String> {
     let text = text.trim().replace(',', "");
     if text.is_empty() {

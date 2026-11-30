@@ -1,8 +1,14 @@
-//! Desktop session: authoritative choices, asynchronous CPU AI, and autosaves.
-use std::path::{Path, PathBuf};
+//! Session: authoritative choices, asynchronous/incremental CPU AI, and autosaves.
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
+use std::sync::{Arc, LazyLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use inno_engine::{Expansions, Match, Net, Record, Rng, SearchConfig, SearchTree, Step};
@@ -16,8 +22,10 @@ use super::theme::Theme;
 
 /// Setup, relative to the working directory. Windows starts in the exe's
 /// folder and keeps it beside it.
+#[cfg(not(target_arch = "wasm32"))]
 pub const DATA_DIR: &str = if cfg!(windows) { "" } else { ".inari" };
 /// Autosaved games, relative to the working directory.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SAVES_DIR: &str = if cfg!(windows) { "saves" } else { ".inari" };
 
 /// Short, human-friendly random seed range (6 digits: `100_000..1_000_000`).
@@ -33,12 +41,23 @@ fn mix_short_seed(entropy: u64, previous: Option<u64>) -> u64 {
     seed
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fresh_seed(previous: Option<u64>) -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
     mix_short_seed(nanos, previous)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn fresh_seed(previous: Option<u64>) -> u64 {
+    let millis = js_sys::Date::now() as u64;
+    let jitter = (js_sys::Math::random() * (u64::MAX as f64)) as u64;
+    mix_short_seed(
+        millis.wrapping_mul(0x517C_C1B7_2722_0A95) ^ jitter,
+        previous,
+    )
 }
 
 pub fn parse_seed(text: &str) -> Result<u64, String> {
@@ -58,6 +77,7 @@ pub fn parse_optional_seed(text: &str) -> Result<Option<u64>, String> {
 
 pub const MAX_SIMS: usize = 1_000_000;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_budget(text: &str) -> Result<usize, String> {
     let sims = text
         .trim()
@@ -71,6 +91,7 @@ pub fn parse_budget(text: &str) -> Result<usize, String> {
 
 /// A policy sampling temperature: 0 (the network's best option) up to
 /// infinity (random play), as `parse_temperature` reads it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_temperature(text: &str) -> Result<f64, String> {
     let text = text.trim();
     let temperature = match text.to_ascii_lowercase().as_str() {
@@ -83,6 +104,73 @@ pub fn parse_temperature(text: &str) -> Result<f64, String> {
         return Err("Enter a temperature of 0 or more (0 is greedy).".into());
     }
     Ok(temperature)
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web_storage {
+    const SETUP_KEY: &str = "inari.setup";
+    const AUTOSAVE_KEY: &str = "inari.autosave";
+    /// What the setup screen's resume field shows for the autosave slot.
+    pub const AUTOSAVE_LABEL: &str = "autosave";
+    const DROPPED_NAME_KEY: &str = "inari.dropped.name";
+    const DROPPED_DATA_KEY: &str = "inari.dropped.data";
+
+    fn storage() -> Result<web_sys::Storage, String> {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .ok_or_else(|| "Browser localStorage is unavailable.".into())
+    }
+
+    fn get(key: &str) -> Option<String> {
+        storage().ok()?.get_item(key).ok().flatten()
+    }
+
+    fn set(key: &str, value: &str) -> Result<(), String> {
+        storage()?
+            .set_item(key, value)
+            .map_err(|_| "Could not write to browser localStorage.".into())
+    }
+
+    pub fn load_setup() -> Option<String> {
+        get(SETUP_KEY)
+    }
+
+    pub fn save_setup(json: &str) -> Result<(), String> {
+        set(SETUP_KEY, json)
+    }
+
+    pub fn save_autosave(text: &str) -> Result<(), String> {
+        set(AUTOSAVE_KEY, text)
+    }
+
+    pub fn save_dropped(name: &str, text: &str) -> Result<(), String> {
+        set(DROPPED_NAME_KEY, name)?;
+        set(DROPPED_DATA_KEY, text)
+    }
+
+    pub fn load_save(resume: &str) -> Result<String, String> {
+        let trimmed = resume.trim();
+        if trimmed.starts_with(super::RECORD_HEADER) {
+            return Ok(trimmed.to_owned());
+        }
+        if get(DROPPED_NAME_KEY).as_deref() == Some(trimmed)
+            && let Some(text) = get(DROPPED_DATA_KEY)
+        {
+            return Ok(text);
+        }
+        get(AUTOSAVE_KEY).ok_or_else(|| {
+            "No saved game in browser storage. Start a new game or drop a .txt save file.".into()
+        })
+    }
+}
+
+/// Stores a save file dropped onto the browser window so "Resume save" can open it.
+#[cfg(target_arch = "wasm32")]
+pub fn store_dropped_save(name: &str, text: &str) -> Result<(), String> {
+    if !text.starts_with(RECORD_HEADER) {
+        return Err("Not an Inari save.".into());
+    }
+    web_storage::save_dropped(name, text)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -134,9 +222,14 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read(Path::new(DATA_DIR).join("setup.json"))
+        #[cfg(not(target_arch = "wasm32"))]
+        let loaded = std::fs::read(Path::new(DATA_DIR).join("setup.json"))
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok());
+        #[cfg(target_arch = "wasm32")]
+        let loaded =
+            web_storage::load_setup().and_then(|text| serde_json::from_str::<Self>(&text).ok());
+        loaded
             .filter(|s| s.human < 2 && s.sims <= MAX_SIMS)
             .map(|mut s| {
                 if let Some(elo) = s.elo {
@@ -148,12 +241,20 @@ impl Settings {
             .unwrap_or_default()
     }
     pub fn save(&self) -> Result<(), String> {
-        std::fs::create_dir_all(DATA_DIR).map_err(|e| e.to_string())?;
-        std::fs::write(
-            Path::new(DATA_DIR).join("setup.json"),
-            serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::create_dir_all(DATA_DIR).map_err(|e| e.to_string())?;
+            std::fs::write(
+                Path::new(DATA_DIR).join("setup.json"),
+                serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+            web_storage::save_setup(&json)
+        }
     }
 
     /// The manually selected expansion flags.
@@ -189,6 +290,7 @@ impl Settings {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const HELP: &str = "Inari — Innovation 4E desktop play\n\
 Usage: inari [--human 1|2] [--elo N] [--mcts N] [--temperature T] [--seed N]\n\
              [--two-player|--vs-ai] [--autoswitch|--no-autoswitch] [--resume SAVE.txt]\n\
@@ -210,9 +312,21 @@ pub struct Options {
     pub seed: Option<u64>,
     pub start: bool,
     pub resume: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub screenshot: Option<String>,
 }
 impl Options {
+    #[cfg(target_arch = "wasm32")]
+    pub fn web_default() -> Self {
+        Self {
+            settings: Settings::load(),
+            seed: None,
+            start: false,
+            resume: false,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
         let mut o = Self {
             settings: Settings::load(),
@@ -344,9 +458,37 @@ impl Options {
 const LEAF_BATCH: usize = 8;
 
 /// A background AI search; its step is ignored once cancelled.
+#[cfg(not(target_arch = "wasm32"))]
 struct Worker {
     receiver: mpsc::Receiver<Step>,
     cancel: Arc<AtomicBool>,
+}
+
+/// Time slice per animation frame for incremental AI search on WebAssembly.
+#[cfg(target_arch = "wasm32")]
+const WEB_FRAME_BUDGET_MS: u64 = 12;
+
+/// An incremental AI search stepped across browser animation frames.
+#[cfg(target_arch = "wasm32")]
+struct Worker {
+    kind: WebWork,
+    cancel: AtomicBool,
+}
+
+#[cfg(target_arch = "wasm32")]
+enum WebWork {
+    Policy {
+        m: Match,
+        net: Arc<Net>,
+        temperature: f64,
+        seed: u64,
+    },
+    Search {
+        m: Match,
+        net: Arc<Net>,
+        tree: Box<SearchTree>,
+        seed: u64,
+    },
 }
 
 /// The first line of a save.
@@ -457,6 +599,7 @@ pub struct Game {
 }
 
 /// A save path under the data directory that does not overwrite an existing game.
+#[cfg(not(target_arch = "wasm32"))]
 fn fresh_path(seed: u64) -> PathBuf {
     let mut path = Path::new(SAVES_DIR).join(format!("game-{seed}.txt"));
     let mut copy = 2;
@@ -467,11 +610,27 @@ fn fresh_path(seed: u64) -> PathBuf {
     path
 }
 
+/// The browser keeps one autosave slot, whatever the seed.
+#[cfg(target_arch = "wasm32")]
+fn fresh_path(_seed: u64) -> PathBuf {
+    PathBuf::from(web_storage::AUTOSAVE_LABEL)
+}
+
 impl Game {
     pub fn open(settings: &Settings, resume: bool, seed: Option<u64>) -> Result<Self, String> {
         let (play, seed, path, human, two_player) = if resume {
-            let path = PathBuf::from(settings.resume.trim());
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let (path, text) = {
+                let path = PathBuf::from(settings.resume.trim());
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                (path, text)
+            };
+            // Whatever it was opened from, the game autosaves to one slot.
+            #[cfg(target_arch = "wasm32")]
+            let (path, text) = (
+                PathBuf::from(web_storage::AUTOSAVE_LABEL),
+                web_storage::load_save(&settings.resume)?,
+            );
             let play = Play::from_text(&text)?;
             // Restore seat and mode from the save so an AI seat never gets free menus.
             let (human, two_player) = match play.m.record().free_subset_order {
@@ -735,6 +894,7 @@ impl Game {
     /// step per frame keeps its moves visible); the network (its policy or
     /// greedy option, or its search) runs on a worker thread and falls back
     /// to a random step at a root the tracking contract refuses.
+    #[cfg(not(target_arch = "wasm32"))]
     fn ai_step(&mut self, ai_to_move: bool, seed: u64) -> Option<Step> {
         let play = &mut self.play;
         if let Some(worker) = &play.worker {
@@ -796,11 +956,110 @@ impl Game {
         }
         None
     }
+
+    /// WebAssembly single-threaded AI: policy runs on the next frame and MCTS
+    /// steps incrementally within a per-frame time budget so the browser stays
+    /// responsive without needing SharedArrayBuffer threads.
+    #[cfg(target_arch = "wasm32")]
+    fn ai_step(&mut self, ai_to_move: bool, seed: u64) -> Option<Step> {
+        let play = &mut self.play;
+        if let Some(mut worker) = play.worker.take() {
+            if worker.cancel.load(Ordering::Acquire) || !ai_to_move {
+                return None;
+            }
+            match &mut worker.kind {
+                WebWork::Policy {
+                    m,
+                    net,
+                    temperature,
+                    seed,
+                } => {
+                    return engine::policy_step(m, net, *temperature, *seed)
+                        .or_else(|| engine::greedy_step(m, net))
+                        .or_else(|| m.random_step(*seed));
+                }
+                WebWork::Search { m, net, tree, seed } => {
+                    let deadline = web_time::Instant::now()
+                        + web_time::Duration::from_millis(WEB_FRAME_BUDGET_MS);
+                    while !tree.decided() {
+                        match tree.select(LEAF_BATCH) {
+                            Ok(0) => break,
+                            Ok(_) => {
+                                let q: Result<Vec<Vec<f32>>, _> =
+                                    tree.pending().map(|obs| net.q(obs)).collect();
+                                match q {
+                                    Ok(q) if tree.resolve(&q).is_ok() => {}
+                                    _ => {
+                                        return engine::greedy_step(m, net)
+                                            .or_else(|| m.random_step(*seed));
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                return engine::greedy_step(m, net)
+                                    .or_else(|| m.random_step(*seed));
+                            }
+                        }
+                        if web_time::Instant::now() >= deadline {
+                            play.worker = Some(worker);
+                            return None;
+                        }
+                    }
+                    return tree
+                        .result()
+                        .ok()
+                        .map(|r| r.step)
+                        .or_else(|| engine::greedy_step(m, net))
+                        .or_else(|| m.random_step(*seed));
+                }
+            }
+        }
+        if !ai_to_move {
+            return None;
+        }
+        let Some(net) = play.net.clone() else {
+            return play.m.random_step(seed);
+        };
+        let m = play.m.clone();
+        let sims = u32::try_from(self.sims).unwrap_or(u32::MAX);
+        if sims == 0 {
+            play.worker = Some(Worker {
+                kind: WebWork::Policy {
+                    m,
+                    net,
+                    temperature: self.temperature,
+                    seed,
+                },
+                cancel: AtomicBool::new(false),
+            });
+            return None;
+        }
+        let config = SearchConfig {
+            seed,
+            ..SearchConfig::learned(sims)
+        };
+        match SearchTree::new(m.game(), config, true) {
+            Ok(tree) => {
+                play.worker = Some(Worker {
+                    kind: WebWork::Search {
+                        m,
+                        net,
+                        tree: Box::new(tree),
+                        seed,
+                    },
+                    cancel: AtomicBool::new(false),
+                });
+                None
+            }
+            Err(_) => engine::greedy_step(&m, &net).or_else(|| m.random_step(seed)),
+        }
+    }
 }
 
 /// Runs a learned search until the best move is provably decided or `cancel`
 /// is set. Stopping on [`SearchTree::decided`] never changes the chosen move
 /// relative to running all simulations.
+#[cfg(not(target_arch = "wasm32"))]
 fn search_move(m: &Match, net: &Net, config: SearchConfig, cancel: &AtomicBool) -> Option<Step> {
     let mut tree = SearchTree::new(m.game(), config, true).ok()?;
     while !tree.decided() {
@@ -824,6 +1083,7 @@ fn search_move(m: &Match, net: &Net, config: SearchConfig, cancel: &AtomicBool) 
 /// refuses to replace a file another program holds open (OneDrive syncing
 /// it, a virus scan), so the rename retries briefly and then falls back to
 /// overwriting the save in place.
+#[cfg(not(target_arch = "wasm32"))]
 fn write_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -839,6 +1099,11 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_text(_path: &std::path::Path, text: &str) -> Result<(), String> {
+    web_storage::save_autosave(text)
 }
 
 impl Drop for Game {

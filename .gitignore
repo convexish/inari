@@ -6,3 +6,6 @@
 
 # raw experiment output; reproducible from lab/reports
 /lab/runs
+
+# generated WebAssembly bundle
+/app/web/pkg

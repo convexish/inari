@@ -1,9 +1,12 @@
 //! Under WSL, copies go straight to the Windows clipboard rather than through
 //! WSLg's X11 clipboard bridge.
 //! Send text directly to Windows, without interpreting log content as commands.
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_wsl() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var_os("WSL_DISTRO_NAME").is_some()
@@ -11,6 +14,7 @@ pub fn is_wsl() -> bool {
                 .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn copy_windows(text: &str) -> Result<(), String> {
     let mut command = Command::new("clip.exe");
     command
