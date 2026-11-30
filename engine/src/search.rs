@@ -575,15 +575,28 @@ impl Tree {
     /// is then as wide as the tree can inform), or every simulation has
     /// begun. Heuristic trees never wait. Returns how many leaves wait.
     pub fn select(&mut self, limit: usize) -> Result<usize, Error> {
+        self.select_bounded(limit, u32::MAX)
+    }
+
+    /// [`Tree::select`] that also stops once `simulations` have begun in
+    /// this call, so a caller can bound the work between checks of a clock
+    /// or a cancel flag: simulations ending at a terminal or already scored
+    /// node add no waiting leaf. It may then return 0 before the search is
+    /// done; check [`Tree::done`] (or [`Tree::decided`]) rather than the
+    /// count to stop.
+    pub fn select_bounded(&mut self, limit: usize, simulations: u32) -> Result<usize, Error> {
+        let mut begun = 0u32;
         while !self.forced
             && self.leaves.len() < limit.max(1)
             && self.started < self.config.iterations
+            && begun < simulations.max(1)
         {
             if !self.simulate()? {
                 debug_assert!(!self.leaves.is_empty(), "a pending node has a leaf");
                 break;
             }
             self.started += 1;
+            begun += 1;
         }
         Ok(self.leaves.len())
     }

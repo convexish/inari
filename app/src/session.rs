@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use inno_engine::{Expansions, Match, Net, Record, Rng, SearchConfig, SearchTree, Step};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::engine;
 use super::faces::Set;
@@ -173,6 +173,11 @@ pub fn store_dropped_save(name: &str, text: &str) -> Result<(), String> {
     web_storage::save_dropped(name, text)
 }
 
+/// Reads a number that serde_json wrote as null because it was infinite.
+fn null_is_infinity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::INFINITY))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -181,7 +186,8 @@ pub struct Settings {
     pub sims: usize,
     /// A network with a policy output, at zero simulations: the temperature
     /// its moves are sampled at (0 is greedy, higher is easier,
-    /// infinity is random).
+    /// infinity is random). JSON has no infinity: it is written as null.
+    #[serde(deserialize_with = "null_is_infinity")]
     pub temperature: f64,
     /// The strength `sims` and `temperature` were set from
     /// ([`strength::setting`]); None when they were set by hand.
@@ -456,6 +462,11 @@ impl Options {
 /// Leaves a network search lets wait for the network at once. With
 /// `SearchConfig::learned` and one tree, this is the MCTS training search.
 const LEAF_BATCH: usize = 8;
+
+/// Simulations a search begins between checks of its cancel flag or frame
+/// deadline. Simulations that need no network call leave no leaf waiting, so
+/// without this bound one batch could run hundreds of them.
+const SIM_SLICE: u32 = LEAF_BATCH as u32;
 
 /// A background AI search; its step is ignored once cancelled.
 #[cfg(not(target_arch = "wasm32"))]
@@ -852,6 +863,10 @@ impl Game {
                 self.saved = true;
                 self.error = None;
             }
+            // A browser can refuse storage (blocked, or full) with nothing
+            // the player can fix: play goes on in memory, the status bar
+            // shows NOT SAVED, and every later move tries again.
+            Err(_) if cfg!(target_arch = "wasm32") => self.saved = false,
             Err(err) => {
                 self.saved = false;
                 self.error = Some(format!(
@@ -982,23 +997,8 @@ impl Game {
                     let deadline = web_time::Instant::now()
                         + web_time::Duration::from_millis(WEB_FRAME_BUDGET_MS);
                     while !tree.decided() {
-                        match tree.select(LEAF_BATCH) {
-                            Ok(0) => break,
-                            Ok(_) => {
-                                let q: Result<Vec<Vec<f32>>, _> =
-                                    tree.pending().map(|obs| net.q(obs)).collect();
-                                match q {
-                                    Ok(q) if tree.resolve(&q).is_ok() => {}
-                                    _ => {
-                                        return engine::greedy_step(m, net)
-                                            .or_else(|| m.random_step(*seed));
-                                    }
-                                }
-                            }
-                            Err(_) => {
-                                return engine::greedy_step(m, net)
-                                    .or_else(|| m.random_step(*seed));
-                            }
+                        if search_slice(tree, net).is_none() {
+                            return engine::greedy_step(m, net).or_else(|| m.random_step(*seed));
                         }
                         if web_time::Instant::now() >= deadline {
                             play.worker = Some(worker);
@@ -1066,9 +1066,16 @@ fn search_move(m: &Match, net: &Net, config: SearchConfig, cancel: &AtomicBool) 
         if cancel.load(Ordering::Acquire) {
             return None;
         }
-        if tree.select(LEAF_BATCH).ok()? == 0 {
-            break;
-        }
+        search_slice(&mut tree, net)?;
+    }
+    tree.result().ok().map(|r| r.step)
+}
+
+/// One bounded slice of a learned search: begins at most [`SIM_SLICE`]
+/// simulations and scores the leaves they leave waiting. None when the
+/// search or the network fails.
+fn search_slice(tree: &mut SearchTree, net: &Net) -> Option<()> {
+    if tree.select_bounded(LEAF_BATCH, SIM_SLICE).ok()? > 0 {
         let q: Vec<Vec<f32>> = tree
             .pending()
             .map(|obs| net.q(obs))
@@ -1076,7 +1083,7 @@ fn search_move(m: &Match, net: &Net, config: SearchConfig, cancel: &AtomicBool) 
             .ok()?;
         tree.resolve(&q).ok()?;
     }
-    tree.result().ok().map(|r| r.step)
+    Some(())
 }
 
 /// Writes a text save atomically: a temporary file, then a rename. Windows
@@ -1399,6 +1406,19 @@ mod tests {
         let legacy: Settings = serde_json::from_str(r#"{"sims":256}"#).unwrap();
         assert_eq!((legacy.elo, legacy.sims), (None, 256));
         assert_eq!(Settings::default().elo, Some(strength::GREEDY_ELO));
+        // Random play (0 Elo) has an infinite temperature, which JSON writes
+        // as null; it reads back rather than discarding the whole setup.
+        let random = Settings {
+            elo: Some(0),
+            temperature: f64::INFINITY,
+            resume: "autosave".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&random).unwrap();
+        assert!(json.contains(r#""temperature":null"#), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.temperature, f64::INFINITY);
+        assert_eq!((back.elo, back.resume.as_str()), (Some(0), "autosave"));
     }
 
     #[test]

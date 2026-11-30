@@ -605,3 +605,33 @@ fn decided_requires_strict_visit_lead_over_remaining_simulations() {
     tree.nodes[0].edges[e0].visits = 51;
     assert!(tree.decided());
 }
+
+#[test]
+fn select_bounded_begins_at_most_its_simulations_per_call() {
+    let net = net();
+    let mut game = Game::new_game(11, Expansions::BASE)
+        .unwrap()
+        .with_tracking()
+        .unwrap();
+    let mut rng = Rng::new(11);
+    while live(&mut game) {
+        let tree = Tree::new(&game, SearchConfig::learned(256), true).unwrap();
+        if tree.root_keys.len() >= 2 && !tree.forced {
+            break;
+        }
+        let legal = steps(&mut game);
+        play(&mut game, legal[below(&mut rng, legal.len())]);
+    }
+    let mut tree = Tree::new(&game, SearchConfig::learned(256), true).unwrap();
+    while !tree.done() {
+        let before = tree.started;
+        let waiting = tree.select_bounded(8, 3).unwrap();
+        assert!(tree.started - before <= 3);
+        assert!(waiting <= 3);
+        // Progress every call, even when no leaf waits.
+        assert!(tree.started > before || waiting > 0 || tree.done());
+        let q: Vec<Vec<f32>> = tree.pending().map(|obs| net.q(obs).unwrap()).collect();
+        tree.resolve(&q).unwrap();
+    }
+    assert_eq!(tree.finished, 256);
+}
