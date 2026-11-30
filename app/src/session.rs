@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inno_engine::{Expansions, Match, Net, Record, SearchConfig, SearchTree, Step};
+use inno_engine::{Expansions, Match, Net, Record, Rng, SearchConfig, SearchTree, Step};
 use serde::{Deserialize, Serialize};
 
 use super::engine;
@@ -20,22 +20,40 @@ pub const DATA_DIR: &str = if cfg!(windows) { "" } else { ".inari" };
 /// Autosaved games, relative to the working directory.
 pub const SAVES_DIR: &str = if cfg!(windows) { "saves" } else { ".inari" };
 
+/// Short, human-friendly random seed range (6 digits: `100_000..1_000_000`).
+const SHORT_SEED_MIN: u64 = 100_000;
+const SHORT_SEED_SPAN: u64 = 900_000;
+
+fn mix_short_seed(entropy: u64, previous: Option<u64>) -> u64 {
+    let mut rng = Rng::new(entropy ^ previous.unwrap_or(0).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut seed = SHORT_SEED_MIN + (rng.next_u64() % SHORT_SEED_SPAN);
+    if previous == Some(seed) {
+        seed = SHORT_SEED_MIN + ((seed - SHORT_SEED_MIN + 1) % SHORT_SEED_SPAN);
+    }
+    seed
+}
+
 pub fn fresh_seed(previous: Option<u64>) -> u64 {
-    let seed = SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    if previous == Some(seed) {
-        seed.wrapping_add(1)
-    } else {
-        seed
-    }
+    mix_short_seed(nanos, previous)
 }
 
 pub fn parse_seed(text: &str) -> Result<u64, String> {
     text.trim()
         .parse()
         .map_err(|_| "Enter a seed from 0 to 18446744073709551615.".into())
+}
+
+/// Optional seed field parser: blank means "roll a random seed on start".
+pub fn parse_optional_seed(text: &str) -> Result<Option<u64>, String> {
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        parse_seed(text).map(Some)
+    }
 }
 
 pub const MAX_SIMS: usize = 1_000_000;
@@ -81,6 +99,10 @@ pub struct Settings {
     /// ([`strength::setting`]); None when they were set by hand.
     #[serde(default)]
     pub elo: Option<u32>,
+    /// When true, each new game picks one of the 32 expansion modes uniformly
+    /// at random (one fair coin flip per expansion).
+    #[serde(default)]
+    pub random_expansions: bool,
     pub echoes: bool,
     pub figures: bool,
     pub cities: bool,
@@ -98,7 +120,8 @@ impl Default for Settings {
             sims: 0,
             temperature: 0.0,
             elo: Some(strength::GREEDY_ELO),
-            echoes: true,
+            random_expansions: true,
+            echoes: false,
             figures: false,
             cities: false,
             unseen: false,
@@ -117,6 +140,7 @@ impl Settings {
             .filter(|s| s.human < 2 && s.sims <= MAX_SIMS)
             .map(|mut s| {
                 if let Some(elo) = s.elo {
+                    s.elo = Some(strength::label_elo(elo));
                     (s.sims, s.temperature) = strength::setting(elo);
                 }
                 s
@@ -132,7 +156,7 @@ impl Settings {
         .map_err(|e| e.to_string())
     }
 
-    /// The deal these settings ask for.
+    /// The manually selected expansion flags.
     pub fn expansions(&self) -> Expansions {
         let mut expansions = Expansions::BASE;
         if self.echoes {
@@ -152,19 +176,30 @@ impl Settings {
         }
         expansions
     }
+
+    /// The deal for a new game with `seed`: uniform random across all 32 modes
+    /// when `random_expansions` is on, otherwise the manual selection.
+    pub fn expansions_for_seed(&self, seed: u64) -> Expansions {
+        if self.random_expansions {
+            let bits = (Rng::new(seed ^ 0x4558_5041_4E53_494F).next_u64() & 0x1f) as u8;
+            Expansions::from_bits(bits).expect("5 bits is always a valid expansion mode")
+        } else {
+            self.expansions()
+        }
+    }
 }
 
 pub const HELP: &str = "Inari — Innovation 4E desktop play\n\
 Usage: inari [--human 1|2] [--elo N] [--mcts N] [--temperature T] [--seed N]\n\
              [--two-player|--vs-ai] [--autoswitch|--no-autoswitch] [--resume SAVE.txt]\n\
-             [--echoes|--no-echoes] [--figures|--no-figures] [--cities|--no-cities]\n\
-             [--unseen|--no-unseen] [--artifacts|--no-artifacts]\n\
+             [--random-expansions] [--echoes|--no-echoes] [--figures|--no-figures]\n\
+             [--cities|--no-cities] [--unseen|--no-unseen] [--artifacts|--no-artifacts]\n\
              [--theme cloisonne|porcelain|washi|lapis] [--start]\n\
 Without arguments, opens the setup screen. --two-player, --start or --resume starts a game.\n\
 --theme picks the table's look and is remembered; setup can change it at any time.\n\
 Two-player mode has no AI. Switch seats changes the view; autoswitch follows the next decision after shortcuts.\n\
 The AI plays the built-in network: its policy output by default, sampled at --temperature T (0 is greedy, higher is easier, inf is random), or searching with the network for --mcts N simulations (1 to 1,000,000). --elo N sets both from one strength, 0 (random) to 1,410, averaged over the expansions: temperature 0 is 860, search plays above it.\n\
-Expansion settings are remembered; --no-echoes selects a deal without Echoes. Martian Internet plays its printed subgame; during a subgame, Parent / P shows the suspended boards.\n\
+Expansion settings are remembered. --random-expansions (the default) deals one of the 32 expansion modes at random, chosen by the seed; any single expansion flag switches to picking them by hand, so --no-echoes selects a deal without Echoes. Martian Internet plays its printed subgame; during a subgame, Parent / P shows the suspended boards.\n\
 Hover a Safe to inspect its backs; click an eligible secret or supply achievement to claim it.\n\
 Every choice autosaves under .inari/ (saves\\ on Windows). Undo / Ctrl+Z restores your last choice.\n\
 Click a glowing card to choose it; right-click a card to enlarge it, and click again to close it.\n\
@@ -208,23 +243,32 @@ impl Options {
                     settings.auto_switch = arg == "--autoswitch";
                     true
                 }
+                "--random-expansions" => {
+                    settings.random_expansions = true;
+                    true
+                }
                 "--artifacts" | "--no-artifacts" => {
+                    settings.random_expansions = false;
                     settings.artifacts = arg == "--artifacts";
                     true
                 }
                 "--unseen" | "--no-unseen" => {
+                    settings.random_expansions = false;
                     settings.unseen = arg == "--unseen";
                     true
                 }
                 "--cities" | "--no-cities" => {
+                    settings.random_expansions = false;
                     settings.cities = arg == "--cities";
                     true
                 }
                 "--echoes" | "--no-echoes" => {
+                    settings.random_expansions = false;
                     settings.echoes = arg == "--echoes";
                     true
                 }
                 "--figures" | "--no-figures" => {
+                    settings.random_expansions = false;
                     settings.figures = arg == "--figures";
                     true
                 }
@@ -288,7 +332,7 @@ impl Options {
             o.settings.elo = None;
         } else if let Some(value) = elo {
             let elo = strength::parse_elo(&value)?.ok_or("--elo needs a number")?;
-            o.settings.elo = Some(elo);
+            o.settings.elo = Some(strength::label_elo(elo));
             (o.settings.sims, o.settings.temperature) = strength::setting(elo);
         }
         Ok(Some(o))
@@ -446,13 +490,9 @@ impl Game {
             } else {
                 [settings.human == 0, settings.human == 1]
             };
-            let play = Play::new(
-                settings.expansions(),
-                seed,
-                settings.artifacts,
-                free_subset_order,
-            )?
-            .with_net(settings.two_player);
+            let expansions = settings.expansions_for_seed(seed);
+            let play = Play::new(expansions, seed, expansions.artifacts(), free_subset_order)?
+                .with_net(settings.two_player);
             (
                 play,
                 seed,
@@ -833,6 +873,7 @@ mod tests {
         for mode in 0..8 {
             let (echoes, figures, cities) = (mode & 1 != 0, mode & 2 != 0, mode & 4 != 0);
             let settings = Settings {
+                random_expansions: false,
                 echoes,
                 figures,
                 cities,
@@ -880,6 +921,7 @@ mod tests {
     fn echoes_hotseat_switches_views_without_running_ai() {
         for mode in 0..4 {
             let settings = Settings {
+                random_expansions: false,
                 echoes: true,
                 figures: mode & 1 != 0,
                 cities: mode & 2 != 0,
@@ -921,6 +963,7 @@ mod tests {
     fn network_ai_moves_on_its_worker_and_undo_cancels_it() {
         for mode in 0..4 {
             let settings = Settings {
+                random_expansions: false,
                 echoes: true,
                 figures: mode & 1 != 0,
                 cities: mode & 2 != 0,
@@ -973,6 +1016,7 @@ mod tests {
         let tiny = Arc::new(Net::from_bytes(&synthetic_bytes(Dimensions::TINY, 3, 0.2)).unwrap());
         for (echoes, figures, sims) in [(false, false, 0), (true, true, 0), (true, false, 12)] {
             let settings = Settings {
+                random_expansions: false,
                 echoes,
                 figures,
                 ..Default::default()
@@ -1096,14 +1140,37 @@ mod tests {
     fn seed_validation_and_legacy_settings() {
         for seed in [0, 42, u64::MAX] {
             assert_eq!(parse_seed(&format!(" {seed} ")).unwrap(), seed);
-            assert_ne!(fresh_seed(Some(seed)), seed);
+            assert_eq!(
+                parse_optional_seed(&format!(" {seed} ")).unwrap(),
+                Some(seed)
+            );
+            let rolled = fresh_seed(Some(seed));
+            assert_ne!(rolled, seed);
+            assert!((SHORT_SEED_MIN..SHORT_SEED_MIN + SHORT_SEED_SPAN).contains(&rolled));
         }
+        assert_eq!(parse_optional_seed("   ").unwrap(), None);
         for value in ["", "-1", "3.5", "18446744073709551616"] {
             assert!(parse_seed(value).is_err());
         }
+        assert!(Settings::default().random_expansions);
+        // Random expansions cover all 32 modes across seeds and are deterministic per seed.
+        let random = Settings::default();
+        let mut seen = [false; 32];
+        for seed in 0..500u64 {
+            let a = random.expansions_for_seed(seed);
+            assert_eq!(a, random.expansions_for_seed(seed));
+            let bits = usize::from(a.echoes())
+                | (usize::from(a.figures()) << 1)
+                | (usize::from(a.cities()) << 2)
+                | (usize::from(a.artifacts()) << 3)
+                | (usize::from(a.unseen()) << 4);
+            seen[bits] = true;
+        }
+        assert!(seen.iter().all(|&hit| hit));
         let legacy: Settings = serde_json::from_str(r#"{"weights":"old.bin","sims":256}"#).unwrap();
         assert_eq!(legacy.sims, 256);
-        assert!(legacy.echoes);
+        assert!(!legacy.random_expansions);
+        assert!(!legacy.echoes);
         assert!(!legacy.cities);
         assert!(!legacy.unseen);
         assert!(!legacy.two_player);

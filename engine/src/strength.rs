@@ -65,6 +65,26 @@ pub fn setting(elo: u32) -> (usize, f64) {
     (sims.round() as usize, 0.0)
 }
 
+/// The Elo values worth offering as distinct settings: every 10 Elo from 0
+/// to [`MAX_ELO`], keeping one Elo per setting. Runs that play alike (above
+/// the greedy move, and up to four simulations) keep the Elo that was
+/// measured for them.
+pub fn stops() -> Vec<u32> {
+    let measured = |elo: u32| elo == GREEDY_ELO || SEARCH.iter().any(|&(e, _)| e == f64::from(elo));
+    let mut stops: Vec<u32> = Vec::new();
+    for elo in (0..=MAX_ELO).step_by(10) {
+        match stops.last_mut() {
+            Some(last) if setting(*last) == setting(elo) => {
+                if measured(elo) {
+                    *last = elo;
+                }
+            }
+            _ => stops.push(elo),
+        }
+    }
+    stops
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +111,26 @@ mod tests {
                 "{elo}: {now:?} after {last:?}"
             );
             last = now;
+        }
+    }
+
+    #[test]
+    fn every_stop_plays_stronger_than_the_one_before() {
+        let stops = stops();
+        assert_eq!(stops.first(), Some(&0));
+        assert_eq!(stops.last(), Some(&MAX_ELO));
+        assert!(stops.contains(&GREEDY_ELO) && stops.contains(&940));
+        for elo in [870, 890, 900, 930] {
+            assert!(!stops.contains(&elo), "{elo}");
+        }
+        for pair in stops.windows(2) {
+            let (low, high) = (setting(pair[0]), setting(pair[1]));
+            assert!(
+                high.0 > low.0 || (high.0 == low.0 && high.1 < low.1),
+                "{} {low:?} then {} {high:?}",
+                pair[0],
+                pair[1]
+            );
         }
     }
 }

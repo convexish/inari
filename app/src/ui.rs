@@ -18,7 +18,7 @@ use super::gfx::{
     self, BLACK, Color, Face, H, Key as KeyCode, Rect, Vec2, W, draw_circle, draw_line,
     draw_rectangle, draw_rectangle_lines, rrect, vec2,
 };
-use super::session::{DATA_DIR, Game, Options, Settings, fresh_seed, parse_seed};
+use super::session::{DATA_DIR, Game, Options, Settings, fresh_seed, parse_optional_seed};
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
@@ -3800,8 +3800,9 @@ fn pinned_card(art: &Art, view: &View) {
 // ------------------------------------------------------------------- setup
 
 /// A setup text field in the table's style around a real egui text edit:
-/// caret, mouse selection, arrow keys and the clipboard all work.
-fn field(id: &str, text: &mut String, r: Rect) {
+/// caret, mouse selection, arrow keys and the clipboard all work. When
+/// empty and unfocused, draws `placeholder` in muted ink.
+fn field_with_placeholder(id: &str, text: &mut String, placeholder: &str, r: Rect) {
     let focused = gfx::has_focus(id);
     boxed(
         r,
@@ -3813,16 +3814,135 @@ fn field(id: &str, text: &mut String, r: Rect) {
         boxed(inset(r, 1.), 4., pal().table, pal().accent);
     }
     gfx::text_field(id, text, inset(r, 2.), 17., pal().ink);
+    if text.is_empty() && !focused && !placeholder.is_empty() {
+        label(placeholder, r.x + 12., r.y + r.h / 2. + 6., 15., pal().dim);
+    }
 }
 
 struct SetupFields {
-    elo: String,
     seed: String,
+    strength_drag: bool,
 }
 
 enum SetupAction {
     Start { resume: bool },
     Return,
+}
+
+/// Interactive AI strength slider: 0..=1,410 calibrated Elo on the left, then
+/// a high-simulation tail (`1,410+`) up to 32,768 simulations. It snaps to
+/// stops that each play differently ([`strength::from_slider`]).
+fn strength_slider(
+    settings: &mut Settings,
+    input: &Input,
+    dragging: &mut bool,
+    x: f32,
+    top: f32,
+    full: f32,
+) {
+    let track = Rect::new(x + 8., top + 11., full - 16., 6.);
+    let hit = Rect::new(x, top, full, 28.);
+    if input.click && hit.contains(input.mouse) {
+        *dragging = true;
+    }
+    if !input.held {
+        *dragging = false;
+    }
+    if *dragging {
+        let t = ((input.mouse.x - track.x) / track.w).clamp(0.0, 1.0);
+        (settings.elo, settings.sims, settings.temperature) = strength::from_slider(t);
+        gfx::drop_focus();
+        gfx::cursor(CursorIcon::Grabbing);
+    } else if hit.contains(input.mouse) {
+        gfx::cursor(CursorIcon::Grab);
+    }
+    // Over the slider, the arrow keys move one stop (text fields keep theirs).
+    if (*dragging || hit.contains(input.mouse))
+        && !gfx::has_focus("seed")
+        && !gfx::has_focus("resume")
+    {
+        let steps = isize::from(gfx::key_pressed(KeyCode::ArrowRight))
+            - isize::from(gfx::key_pressed(KeyCode::ArrowLeft));
+        if steps != 0 {
+            (settings.elo, settings.sims, settings.temperature) =
+                strength::step(settings.sims, settings.temperature, steps);
+        }
+    }
+
+    let t = strength::to_slider(settings.sims, settings.temperature);
+    let split_x = track.x + track.w * strength::SLIDER_CALIBRATED_SPLIT;
+    let thumb_x = track.x + track.w * t;
+    let cy = track.center().y;
+
+    // Base track, with a subtle visual distinction on the uncalibrated tail.
+    boxed(track, 3., pal().strip, pal().line);
+    let tail_w = (track.right() - split_x - 1.).max(0.);
+    if tail_w > 0. {
+        draw_rectangle(split_x, track.y + 1., tail_w, track.h - 2., pal().table);
+    }
+    // Filled portion up to the thumb.
+    let fill_w = (thumb_x - track.x).max(0.);
+    if fill_w > 0. {
+        rrect(
+            Rect::new(track.x, track.y, fill_w, track.h),
+            3.,
+            pal().accent,
+        );
+    }
+    // Landmark tick marks under the track.
+    let greedy_t = (strength::GREEDY_ELO as f32 / strength::MAX_ELO as f32)
+        * strength::SLIDER_CALIBRATED_SPLIT;
+    let ticks: [(f32, &str, i8); 4] = [
+        (0.0, "0 (Random)", -1),
+        (greedy_t, "860 (Policy)", 0),
+        (strength::SLIDER_CALIBRATED_SPLIT, "1,410", 0),
+        (1.0, "32k sims", 1),
+    ];
+    for (pos, text, align) in ticks {
+        let tx = track.x + track.w * pos;
+        let tick_h = if pos == strength::SLIDER_CALIBRATED_SPLIT {
+            10.
+        } else {
+            6.
+        };
+        draw_line(
+            tx,
+            track.bottom() + 2.,
+            tx,
+            track.bottom() + 2. + tick_h,
+            1.,
+            if pos == strength::SLIDER_CALIBRATED_SPLIT {
+                pal().accent
+            } else {
+                pal().line
+            },
+        );
+        let tw = measure(text, 12., false);
+        let lx = match align {
+            -1 => tx,
+            1 => tx - tw,
+            _ => tx - tw / 2.,
+        };
+        label(text, lx, track.bottom() + 22., 12., pal().muted);
+    }
+    // Draggable thumb.
+    let active = *dragging || hit.contains(input.mouse);
+    draw_circle(
+        thumb_x,
+        cy,
+        if active { 10. } else { 9. },
+        pal().primary.edge,
+    );
+    draw_circle(
+        thumb_x,
+        cy,
+        if active { 8. } else { 7. },
+        if active {
+            pal().primary_hover
+        } else {
+            pal().primary.fill
+        },
+    );
 }
 
 fn setup(
@@ -3833,12 +3953,9 @@ fn setup(
     busy: bool,
     error: &str,
 ) -> Option<SetupAction> {
-    const ROW: f32 = 66.;
-    // Theme, mode, expansions, seat, seed and save, plus AI strength or
-    // seat switching in 2-player mode.
-    let rows = 7.;
-    let height = 66. + rows * ROW + 30. + 48. + 24. + if has_game { 52. } else { 0. };
-    let panel = Rect::new((W - 620.) / 2., (H - height) / 2., 620., height);
+    const PANEL_W: f32 = 640.;
+    const PANEL_H: f32 = 678.;
+    let panel = Rect::new((W - PANEL_W) / 2., (H - PANEL_H) / 2., PANEL_W, PANEL_H);
     draw_rectangle(panel.x + 4., panel.y + 6., panel.w, panel.h, pal().shadow);
     boxed(panel, 10., pal().paper, pal().line);
     draw_rectangle(panel.x + 4., panel.y + 4., panel.w - 8., 52., pal().bar);
@@ -3853,187 +3970,265 @@ fn setup(
     brand(panel.x + 28., panel.y + 14., 28.);
     title("INARI", panel.x + 66., panel.y + 38., 24., pal().bar_accent);
     draw_str(
-        "Game setup",
+        "Setup",
         panel.x + 160.,
         panel.y + 37.,
         18.,
         pal().bar_ink,
         false,
     );
+    if has_game
+        && input.button(
+            "Back to game  (Esc)",
+            Rect::new(panel.right() - 192., panel.y + 13., 172., 32.),
+            true,
+            Style::Bar,
+        )
+    {
+        return Some(SetupAction::Return);
+    }
+
     let x = panel.x + 32.;
     let full = panel.w - 64.;
-    let mut y = panel.y + 66.;
-    // Each row: a caption, then a 40-unit control.
-    let mut row = |caption: &str| {
-        label(caption, x, y + 16., 15., pal().muted);
-        let top = y + 24.;
-        y += ROW;
-        top
-    };
+    let mut y = panel.y + 68.;
     let style = |on: bool| if on { Style::Primary } else { Style::Secondary };
-    let top = row("Theme");
+
+    // Theme (applies live to both the table and setup).
+    label("Theme", x, y + 14., 14., pal().muted);
+    let top = y + 22.;
+    let theme_pitch = (full + 8.) / 4.;
     for (i, theme) in Theme::ALL.into_iter().enumerate() {
         if input.button(
             theme.name(),
-            Rect::new(x + i as f32 * 142., top, 134., 38.),
+            Rect::new(x + i as f32 * theme_pitch, top, theme_pitch - 8., 34.),
             true,
             style(settings.theme == theme),
         ) {
             settings.theme = theme;
         }
     }
-    let top = row("Mode");
+    y += 66.;
+
+    // Divider before New Game controls.
+    draw_line(x, y, x + full, y, 1., pal().wire);
+    y += 18.;
+    caps("NEW GAME", x, y + 4., 12.);
+    y += 14.;
+
+    // Mode.
+    label("Mode", x, y + 14., 14., pal().muted);
+    let top = y + 22.;
+    let half = (full - 12.) / 2.;
     for (i, (name, two_player)) in [("vs AI", false), ("2-player", true)]
         .into_iter()
         .enumerate()
     {
         if input.button(
             name,
-            Rect::new(x + i as f32 * 284., top, 272., 38.),
+            Rect::new(x + i as f32 * (half + 12.), top, half, 36.),
             true,
             style(settings.two_player == two_player),
         ) {
             settings.two_player = two_player;
+            fields.strength_drag = false;
             gfx::drop_focus();
         }
     }
-    let top = row("Expansions");
-    let pitch = (full + 8.) / 5.;
-    for (i, (name, enabled)) in [
-        ("Echoes", &mut settings.echoes),
-        ("Figures", &mut settings.figures),
-        ("Cities", &mut settings.cities),
-        ("Unseen", &mut settings.unseen),
-        ("Artifacts", &mut settings.artifacts),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    y += 66.;
+
+    // Expansions: Random (default, uniform over 32 modes) or manual picks.
+    label("Expansions", x, y + 14., 14., pal().muted);
+    let exp_note = if settings.random_expansions {
+        "Random set".to_owned()
+    } else {
+        super::engine::mode_name(settings.expansions())
+    };
+    label(
+        &exp_note,
+        x + full - measure(&exp_note, 13., false),
+        y + 14.,
+        13.,
+        pal().muted,
+    );
+    let top = y + 22.;
+    let exp_pitch = (full + 6.) / 6.;
+    if input.button(
+        "Random",
+        Rect::new(x, top, exp_pitch - 6., 36.),
+        true,
+        style(settings.random_expansions),
+    ) {
+        settings.random_expansions = !settings.random_expansions;
+    }
+    let manual_flags = [
+        ("Echoes", settings.echoes),
+        ("Figures", settings.figures),
+        ("Cities", settings.cities),
+        ("Unseen", settings.unseen),
+        ("Artifacts", settings.artifacts),
+    ];
+    let mut clicked_expansion = None;
+    for (i, (name, enabled)) in manual_flags.into_iter().enumerate() {
+        let on = !settings.random_expansions && enabled;
         if input.button(
             name,
-            Rect::new(x + i as f32 * pitch, top, pitch - 8., 38.),
+            Rect::new(x + (i + 1) as f32 * exp_pitch, top, exp_pitch - 6., 36.),
             true,
-            style(*enabled),
+            style(on),
         ) {
-            *enabled = !*enabled;
+            clicked_expansion = Some(i);
         }
     }
-    let top = row(if settings.two_player {
-        "Starting view"
-    } else {
-        "Your seat"
-    });
+    if let Some(idx) = clicked_expansion {
+        if settings.random_expansions {
+            settings.random_expansions = false;
+            settings.echoes = false;
+            settings.figures = false;
+            settings.cities = false;
+            settings.unseen = false;
+            settings.artifacts = false;
+        }
+        let target = match idx {
+            0 => &mut settings.echoes,
+            1 => &mut settings.figures,
+            2 => &mut settings.cities,
+            3 => &mut settings.unseen,
+            _ => &mut settings.artifacts,
+        };
+        *target = !*target;
+    }
+    y += 66.;
+
+    // Seat.
+    label(
+        if settings.two_player {
+            "Starting view"
+        } else {
+            "Your seat"
+        },
+        x,
+        y + 14.,
+        14.,
+        pal().muted,
+    );
+    let top = y + 22.;
     for i in 0..2 {
         if input.button(
             &format!("Player {}", i + 1),
-            Rect::new(x + i as f32 * 284., top, 272., 38.),
+            Rect::new(x + i as f32 * (half + 12.), top, half, 36.),
             true,
             style(settings.human == i),
         ) {
             settings.human = i;
         }
     }
+    y += 66.;
+
+    // AI strength slider (or seat switching in 2-player mode).
     if settings.two_player {
-        let top = row("Seat switching");
+        label("Seat switching", x, y + 14., 14., pal().muted);
+        let top = y + 22.;
         if input.button(
             if settings.auto_switch {
                 "Autoswitch: on"
             } else {
                 "Autoswitch: off"
             },
-            Rect::new(x, top, 272., 38.),
+            Rect::new(x, top, half, 36.),
             true,
             Style::Primary,
         ) {
             settings.auto_switch = !settings.auto_switch;
         }
     } else {
-        // One strength for the network AI: a policy temperature up to its
-        // greedy move, simulations above. An empty field keeps a hand-set one.
-        let top = row("AI strength (Elo)");
-        let note = strength::describe(settings.sims, settings.temperature);
-        let note = if settings.elo.is_some() {
-            note
-        } else {
-            format!("set by hand: {note}")
-        };
-        label(
+        label("AI strength", x, y + 14., 14., pal().muted);
+        let note = strength::readout(settings.elo, settings.sims, settings.temperature);
+        heading(
             &note,
-            x + full - measure(&note, 14., false),
-            top - 8.,
+            x + full - measure(&note, 14., true),
+            y + 14.,
             14.,
-            pal().muted,
+            pal().accent,
         );
-        for (i, (name, elo)) in [
-            ("400", 400),
-            ("860", strength::GREEDY_ELO),
-            ("1,250", 1250),
-            ("1,410", strength::MAX_ELO),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if input.button(
-                name,
-                Rect::new(x + i as f32 * 106., top, 98., 38.),
-                true,
-                style(settings.elo == Some(*elo)),
-            ) {
-                fields.elo = elo.to_string();
-            }
-        }
-        field(
-            "elo",
-            &mut fields.elo,
-            Rect::new(x + 4. * 106., top, full - 4. * 106., 40.),
-        );
+        strength_slider(settings, input, &mut fields.strength_drag, x, y + 20., full);
     }
-    let parsed = if settings.two_player {
-        Ok(None)
-    } else {
-        strength::parse_elo(&fields.elo)
-    };
-    if let Ok(Some(elo)) = parsed {
-        settings.elo = Some(elo);
-        (settings.sims, settings.temperature) = strength::setting(elo);
-    }
-    let top = row("Seed");
-    field("seed", &mut fields.seed, Rect::new(x, top, full, 40.));
-    let seed = parse_seed(&fields.seed);
-    let top = row("Saved game (.json / .txt)");
-    field("resume", &mut settings.resume, Rect::new(x, top, full, 40.));
-    let message = parsed.as_ref().err().or(seed.as_ref().err());
-    if let Some(message) = message {
-        wrapped(message, Rect::new(x, y, full, 30.), 15., pal().error);
-    } else if !error.is_empty() {
-        wrapped(error, Rect::new(x, y, full, 30.), 15., pal().error);
-    }
-    y += 30.;
+    y += 72.;
+
+    // Optional seed + Roll button.
+    label("Seed", x, y + 14., 14., pal().muted);
+    let seed_hint = "optional — leave blank for random";
+    label(
+        seed_hint,
+        x + full - measure(seed_hint, 13., false),
+        y + 14.,
+        13.,
+        pal().muted,
+    );
+    let top = y + 22.;
+    let roll_w = 100.;
+    field_with_placeholder(
+        "seed",
+        &mut fields.seed,
+        "Random",
+        Rect::new(x, top, full - roll_w - 10., 38.),
+    );
     if input.button(
-        "New game",
-        Rect::new(x, y, 272., 48.),
-        !busy && parsed.is_ok() && seed.is_ok(),
+        "Roll",
+        Rect::new(x + full - roll_w, top, roll_w, 38.),
+        true,
+        Style::Secondary,
+    ) {
+        let prev = parse_optional_seed(&fields.seed).ok().flatten();
+        fields.seed = fresh_seed(prev).to_string();
+        gfx::drop_focus();
+    }
+    let seed = parse_optional_seed(&fields.seed);
+    y += 68.;
+
+    // Validation or status message.
+    if let Err(message) = &seed {
+        wrapped(message, Rect::new(x, y, full, 24.), 14., pal().error);
+    } else if !error.is_empty() {
+        wrapped(error, Rect::new(x, y, full, 24.), 14., pal().error);
+    }
+    y += 28.;
+
+    // Start new game (uses Mode, Expansions, Seat, AI strength, Seed above).
+    if input.button(
+        "Start new game",
+        Rect::new(x, y, full, 44.),
+        !busy && seed.is_ok(),
         Style::Primary,
     ) {
         return Some(SetupAction::Start { resume: false });
     }
+    y += 58.;
+
+    // Divider before Resume Saved Game (independent of New Game settings).
+    draw_line(x, y, x + full, y, 1., pal().wire);
+    y += 18.;
+    label(
+        "Resume saved game (.txt — or drop a file)",
+        x,
+        y + 14.,
+        14.,
+        pal().muted,
+    );
+    let top = y + 22.;
+    let load_w = 100.;
+    field_with_placeholder(
+        "resume",
+        &mut settings.resume,
+        "Path to saved game",
+        Rect::new(x, top, full - load_w - 10., 38.),
+    );
     if input.button(
-        "Resume save",
-        Rect::new(x + 284., y, 272., 48.),
-        !busy && parsed.is_ok() && !settings.resume.trim().is_empty(),
+        "Load",
+        Rect::new(x + full - load_w, top, load_w, 38.),
+        !busy && !settings.resume.trim().is_empty(),
         Style::Secondary,
     ) {
         return Some(SetupAction::Start { resume: true });
-    }
-    if has_game
-        && input.button(
-            "Back to game  (Esc)",
-            Rect::new(x, y + 60., full, 40.),
-            parsed.is_ok(),
-            Style::Secondary,
-        )
-    {
-        return Some(SetupAction::Return);
     }
     None
 }
@@ -4072,8 +4267,8 @@ impl App {
         }
         let settings = options.settings.clone();
         let fields = SetupFields {
-            elo: settings.elo.map(|elo| elo.to_string()).unwrap_or_default(),
-            seed: options.seed.unwrap_or_else(|| fresh_seed(None)).to_string(),
+            seed: options.seed.map(|s| s.to_string()).unwrap_or_default(),
+            strength_drag: false,
         };
         Self {
             request: options.start.then_some(options.resume),
@@ -4122,12 +4317,9 @@ impl App {
                 view.safe = None;
             } else if !self.menu && view.popup.is_some() {
                 view.popup = None;
-            } else if self.game.is_some()
-                && (!self.menu
-                    || self.settings.two_player
-                    || strength::parse_elo(&self.fields.elo).is_ok())
-            {
+            } else if self.game.is_some() {
                 self.menu = !self.menu;
+                self.fields.strength_drag = false;
                 gfx::drop_focus();
             }
         }
@@ -4139,6 +4331,33 @@ impl App {
                     eprintln!("Could not save screenshot: {e}");
                 }
             });
+        }
+    }
+
+    fn finish_open(&mut self, result: Result<Game, String>) {
+        match result {
+            Ok(g) => {
+                let settings = &mut self.settings;
+                settings.human = g.human;
+                settings.two_player = g.two_player;
+                if !settings.random_expansions {
+                    settings.echoes = g.view.echoes;
+                    settings.figures = g.view.figures;
+                    settings.cities = g.view.cities;
+                    settings.unseen = g.view.unseen;
+                    settings.artifacts = g.view.artifacts;
+                }
+                settings.resume = g.path.to_string_lossy().into();
+                self.error = settings.save().err().unwrap_or_default();
+                self.game = Some(g);
+                self.menu = false;
+                self.fields.strength_drag = false;
+                self.view = View::default();
+            }
+            Err(e) => {
+                self.error = e;
+                self.menu = true;
+            }
         }
     }
 
@@ -4165,7 +4384,9 @@ impl App {
             let seed = if resume {
                 Ok(None)
             } else {
-                parse_seed(&self.fields.seed).map(Some)
+                parse_optional_seed(&self.fields.seed).map(|opt| {
+                    Some(opt.unwrap_or_else(|| fresh_seed(self.game.as_ref().map(|g| g.seed))))
+                })
             };
             match seed {
                 Err(message) => self.error = message,
@@ -4190,28 +4411,7 @@ impl App {
             match rx.try_recv() {
                 Ok(result) => {
                     self.opening = None;
-                    match result {
-                        Ok(g) => {
-                            let settings = &mut self.settings;
-                            self.fields.seed = fresh_seed(Some(g.seed)).to_string();
-                            settings.human = g.human;
-                            settings.two_player = g.two_player;
-                            settings.echoes = g.view.echoes;
-                            settings.figures = g.view.figures;
-                            settings.cities = g.view.cities;
-                            settings.unseen = g.view.unseen;
-                            settings.artifacts = g.view.artifacts;
-                            settings.resume = g.path.to_string_lossy().into();
-                            self.error = settings.save().err().unwrap_or_default();
-                            self.game = Some(g);
-                            self.menu = false;
-                            self.view = View::default();
-                        }
-                        Err(e) => {
-                            self.error = e;
-                            self.menu = true;
-                        }
-                    }
+                    self.finish_open(result);
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.opening = None;
