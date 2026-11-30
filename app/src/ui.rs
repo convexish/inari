@@ -252,27 +252,39 @@ enum Style {
     Bar,
 }
 
+#[derive(Clone, Copy)]
 struct Input {
     mouse: Vec2,
     click: bool,
-    /// The left button is down (dragging).
+    /// Immediate press (mouse down or touch start), for sliders and scrollbars.
+    press: bool,
+    /// The left button or a single finger is down (dragging).
     held: bool,
-    /// Right button: opens a card full size.
+    /// Right button or touch long-press: opens a card full size.
     right_click: bool,
     scroll: f32,
     keys: bool,
+    touch: bool,
+    /// Active single-finger drag in canvas units: `(start_pos, delta)`.
+    touch_drag: Option<(Vec2, Vec2)>,
+    /// True when the camera is zoomed past 1x.
+    zoomed: bool,
 }
 impl Input {
     /// This frame's pointer, in canvas units.
-    fn read() -> Self {
+    fn read(zoomed: bool) -> Self {
         let p = gfx::pointer();
         Self {
             mouse: p.pos,
             click: p.click,
+            press: p.press,
             held: p.held,
             right_click: p.right_click,
             scroll: p.scroll,
             keys: true,
+            touch: p.touch,
+            touch_drag: p.touch_drag,
+            zoomed,
         }
     }
     /// Stands in for the real input under a modal dialog.
@@ -280,10 +292,14 @@ impl Input {
         Self {
             mouse: vec2(-1e5, -1e5),
             click: false,
+            press: false,
             held: false,
             right_click: false,
             scroll: 0.,
             keys: false,
+            touch: gfx::is_touch_pointer(),
+            touch_drag: None,
+            zoomed: false,
         }
     }
     fn button(&self, text: &str, r: Rect, enabled: bool, style: Style) -> bool {
@@ -794,6 +810,10 @@ struct View {
     clicked_achievement: Option<(u8, Set)>,
     /// Stays open while the pointer moves from a Safe stat into its card backs.
     safe: Option<(usize, Rect)>,
+    /// Safe popup was opened by a tap on touch and stays open until dismissed.
+    safe_pinned: bool,
+    /// Tooltip kept visible on touch after tapping an info-only element.
+    touch_tooltip: Option<(String, Vec<u8>, Vec2)>,
     popup: Option<Popup>,
     /// How far the popup's title bar has been dragged from the centre.
     popup_offset: Vec2,
@@ -807,6 +827,8 @@ struct View {
     hand_scroll: usize,
     /// While the hand's scrollbar is dragged: where on the thumb it was grabbed.
     hand_drag: Option<f32>,
+    /// Vertical touch-drag accumulator for stepping through hand rows.
+    hand_touch_drag: f32,
     copied_at: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     copying: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -968,9 +990,11 @@ fn draw_piece(
                 selectable,
             );
             if r.contains(input.mouse) {
-                view.zoom = Some(*id);
+                if !input.touch {
+                    view.zoom = Some(*id);
+                }
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, pal().glow);
-                if input.right_click {
+                if input.right_click || (input.touch && input.click) {
                     view.pinned = Some(*id);
                 }
             }
@@ -1117,7 +1141,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     let bar = (r.h * r.h / log.height).max(24.);
     let travel = r.h - bar - 6.;
     let track = Rect::new(r.right() - 14., r.y + 3., 14., r.h - 6.);
-    if max > 0. && input.click && track.contains(input.mouse) {
+    if max > 0. && input.press && track.contains(input.mouse) {
         let top = track.y + travel * view.log_scroll.unwrap_or(max).min(max) / max;
         let grab = input.mouse.y - top;
         view.log_drag = Some(if (0. ..=bar).contains(&grab) {
@@ -1131,8 +1155,21 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             let t = ((input.mouse.y - grab - track.y) / travel).clamp(0., 1.);
             let next = t * max;
             view.log_scroll = (next < max - 1.).then_some(next);
+            gfx::claim_touch_drag();
         } else {
             view.log_drag = None;
+        }
+    } else if max > 0.
+        && let Some((start, delta)) = input.touch_drag
+        && r.contains(start)
+        && delta.y != 0.
+        && (!input.zoomed || delta.y.abs() >= delta.x.abs())
+    {
+        let current = view.log_scroll.unwrap_or(max);
+        let next = (current - delta.y).clamp(0., max);
+        if !input.zoomed || (next - current).abs() > 0.01 {
+            view.log_scroll = (next < max - 1.).then_some(next);
+            gfx::claim_touch_drag();
         }
     }
     let offset = view.log_scroll.unwrap_or(max).min(max);
@@ -1215,7 +1252,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Click one to choose it, or click a button in the choice panel below your hand (keys 1-9 work too).\n\nClick a glowing supply achievement to claim it. Hover a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack: the splay direction, the icons, bonuses and echo effects that buried cards add, and the stack size. Click the size to see every card in the stack. With Artifacts, the sixth column is the artifact on display.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Click one to choose it, or click a button in the choice panel below your hand (keys 1-9 work too).\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log).\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack: the splay direction, the icons, bonuses and echo effects that buried cards add, and the stack size. Click the size to see every card in the stack. With Artifacts, the sixth column is the artifact on display.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = 15.;
     let all = lines(&text, r.w - 28., size);
@@ -1224,6 +1261,18 @@ fn help_panel(r: Rect, input: &Input, view: &mut View) {
     let max = all.len().saturating_sub(visible) as f32;
     if r.contains(input.mouse) && input.scroll != 0. {
         view.help_scroll -= input.scroll.signum() * 3.;
+    }
+    if max > 0.
+        && let Some((start, delta)) = input.touch_drag
+        && r.contains(start)
+        && delta.y != 0.
+        && (!input.zoomed || delta.y.abs() >= delta.x.abs())
+    {
+        let next = (view.help_scroll - delta.y / row).clamp(0., max);
+        if !input.zoomed || (next - view.help_scroll).abs() > 1e-4 {
+            view.help_scroll = next;
+            gfx::claim_touch_drag();
+        }
     }
     view.help_scroll = view.help_scroll.clamp(0., max);
     for (i, line) in all
@@ -1532,13 +1581,19 @@ fn back_chip(set: Set, age: u8, r: Rect, selectable: bool) {
     );
 }
 
-fn safe_popup(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
+fn safe_popup(game: &mut Game, input: &Input, art: &Art, view: &mut View, was_pinned: bool) {
     let Some((player, anchor)) = view.safe else {
         return;
     };
     let cards = game.view.players[player].safe.clone();
     let r = safe_popup_rect(anchor, cards.len());
-    if !anchor.contains(input.mouse) && !r.contains(input.mouse) {
+    if view.safe_pinned {
+        if was_pinned && input.click && !r.contains(input.mouse) {
+            view.safe = None;
+            view.safe_pinned = false;
+            return;
+        }
+    } else if !anchor.contains(input.mouse) && !r.contains(input.mouse) {
         view.safe = None;
         return;
     }
@@ -1607,6 +1662,7 @@ fn safe_popup(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
     if let Some(position) = picked {
         game.choose_secret(player, position);
         view.safe = None;
+        view.safe_pinned = false;
         view.choices_page = 0;
     }
 }
@@ -1770,7 +1826,7 @@ fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, le
         draw_rectangle_lines(r.x - 5., r.y - 5., r.w + 10., r.h + 10., 3., pal().you);
     }
     art.draw(id, r);
-    if hover && input.right_click {
+    if hover && (input.right_click || (input.touch && !legal && input.click)) {
         view.pinned = Some(id);
     }
     if hover && legal {
@@ -2138,7 +2194,15 @@ fn player_box(game: &Game, player: usize, r: Rect, input: &Input, art: &Art, vie
             continue;
         }
         if zone == Zone::Safe {
-            view.safe = Some((player, cell));
+            if input.touch {
+                if input.click {
+                    view.safe = Some((player, cell));
+                    view.safe_pinned = true;
+                }
+            } else {
+                view.safe = Some((player, cell));
+                view.safe_pinned = false;
+            }
             continue;
         }
         let popup = zone.popup(player);
@@ -2566,7 +2630,7 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
     let thumb = track.h * HAND_ROWS as f32 / rows.max(1) as f32;
     let travel = track.h - thumb;
     let thumb_y = |scroll: usize| track.y + travel * scroll as f32 / max_scroll.max(1) as f32;
-    if max_scroll > 0 && input.click && track.contains(input.mouse) {
+    if max_scroll > 0 && input.press && track.contains(input.mouse) {
         let grab = input.mouse.y - thumb_y(view.hand_scroll);
         view.hand_drag = Some(if (0. ..=thumb).contains(&grab) {
             grab
@@ -2578,9 +2642,35 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
         if input.held && max_scroll > 0 {
             let t = ((input.mouse.y - grab - track.y) / travel).clamp(0., 1.);
             view.hand_scroll = (t * max_scroll as f32).round() as usize;
+            gfx::claim_touch_drag();
         } else {
             view.hand_drag = None;
         }
+    } else if max_scroll > 0
+        && let Some((start, delta)) = input.touch_drag
+        && area.contains(start)
+        && delta.y != 0.
+        && (!input.zoomed || delta.y.abs() >= delta.x.abs())
+    {
+        view.hand_touch_drag -= delta.y;
+        let step = 64.;
+        let before = view.hand_scroll;
+        while view.hand_touch_drag >= step && view.hand_scroll < max_scroll {
+            view.hand_scroll += 1;
+            view.hand_touch_drag -= step;
+        }
+        while view.hand_touch_drag <= -step && view.hand_scroll > 0 {
+            view.hand_scroll -= 1;
+            view.hand_touch_drag += step;
+        }
+        let can_scroll = (delta.y < 0. && before < max_scroll)
+            || (delta.y > 0. && before > 0)
+            || view.hand_scroll != before;
+        if !input.zoomed || can_scroll {
+            gfx::claim_touch_drag();
+        }
+    } else if input.touch_drag.is_none() {
+        view.hand_touch_drag = 0.;
     }
     if cards.is_empty() {
         let slot = Rect::new(area.x, top, HAND_W, HAND_H);
@@ -2916,7 +3006,12 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
                 if px + pw > b.right() - 8. {
                     break;
                 }
-                draw_piece(p, vec2(px, b.y + 6.), size, false, input, art, view);
+                // A tap picks the option; only a long-press opens a named card.
+                let chip_input = Input {
+                    click: false,
+                    ..*input
+                };
+                draw_piece(p, vec2(px, b.y + 6.), size, false, &chip_input, art, view);
                 px += pw;
             }
             if hover {
@@ -3420,9 +3515,10 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View) {
     // Selectable text beneath stays out of reach; the title bar drags.
     gfx::cover("popup", r);
     let bar = gfx::cover("popup-title", Rect::new(r.x, r.y, r.w - 46., 40.));
-    view.popup_dragged = bar.dragged();
-    if bar.dragged() {
+    view.popup_dragged = !gfx::is_multitouch() && bar.dragged();
+    if view.popup_dragged {
         view.popup_offset += bar.drag_delta();
+        gfx::claim_touch_drag();
         gfx::cursor(CursorIcon::Grabbing);
     } else if bar.hovered() {
         gfx::cursor(CursorIcon::Grab);
@@ -3540,42 +3636,56 @@ fn zoom_overlay(art: &Art, view: &View, input: &Input) {
     art.draw_full(id, Rect::new(x, y, w, h));
 }
 
-fn tooltip(art: &Art, view: &View, input: &Input) {
-    let Some(text) = &view.tooltip else {
-        return;
-    };
-    let rows = lines(text, 340., 14.);
-    let bonuses = &view.tooltip_bonuses;
-    let bonus_row = if bonuses.is_empty() { 0. } else { 26. };
+fn draw_tooltip_box(art: &Art, text: &str, bonuses: &[u8], anchor: Vec2, vis: Rect, zoom: f32) {
+    let inv = 1. / zoom.max(1.);
+    let font = 14. * inv;
+    let line_h = 19. * inv;
+    let rows = lines(text, 340. * inv, font);
+    let bonus_row = if bonuses.is_empty() { 0. } else { 26. * inv };
     let w = rows
         .iter()
-        .map(|l| measure(l, 14., false))
-        .fold(bonuses.len() as f32 * 24., f32::max)
-        + 20.;
-    let h = rows.len() as f32 * 19. + 12. + bonus_row;
-    let x = (input.mouse.x + 16.).min(W - w - 6.);
-    let y = if input.mouse.y + 24. + h > H {
-        input.mouse.y - h - 8.
+        .map(|l| measure(l, font, false))
+        .fold(bonuses.len() as f32 * 24. * inv, f32::max)
+        + 20. * inv;
+    let h = rows.len() as f32 * line_h + 12. * inv + bonus_row;
+    let bounds = if zoom > 1.01 {
+        vis
     } else {
-        input.mouse.y + 24.
+        Rect::new(0., 0., W, H)
+    };
+    let pad = 6. * inv;
+    let x = (anchor.x + 16. * inv).clamp(
+        bounds.x + pad,
+        (bounds.right() - w - pad).max(bounds.x + pad),
+    );
+    let y = if anchor.y + 24. * inv + h > bounds.bottom() - pad {
+        (anchor.y - h - 8. * inv).max(bounds.y + pad)
+    } else {
+        anchor.y + 24. * inv
     };
     let r = Rect::new(x, y, w, h);
-    draw_rectangle(r.x + 2., r.y + 3., r.w, r.h, pal().shadow);
-    boxed(r, 4., pal().strip, pal().accent);
+    draw_rectangle(r.x + 2. * inv, r.y + 3. * inv, r.w, r.h, pal().shadow);
+    boxed(r, 4. * inv, pal().strip, pal().accent);
     for (i, line) in rows.iter().enumerate() {
-        label(line, r.x + 10., r.y + 20. + i as f32 * 19., 14., pal().ink);
+        label(
+            line,
+            r.x + 10. * inv,
+            r.y + 20. * inv + i as f32 * line_h,
+            font,
+            pal().ink,
+        );
     }
     // The laurels, as the stack footers draw them: the highest counts in
     // full, the rest in muted ink.
-    let y = r.y + rows.len() as f32 * 19. + 10.;
+    let y = r.y + rows.len() as f32 * line_h + 10. * inv;
     for (i, bonus) in bonuses.iter().enumerate() {
-        let x = r.x + 10. + i as f32 * 24.;
-        art.tile(Key::Bonus, x, y, 20.);
+        let x = r.x + 10. * inv + i as f32 * 24. * inv;
+        art.tile(Key::Bonus, x, y, 20. * inv);
         centered_title(
             &bonus.to_string(),
-            x + 10.,
-            y + 14.5,
-            9.,
+            x + 10. * inv,
+            y + 14.5 * inv,
+            9. * inv,
             if i == 0 {
                 rgba(pal().enamel.disc_ink)
             } else {
@@ -3583,6 +3693,20 @@ fn tooltip(art: &Art, view: &View, input: &Input) {
             },
         );
     }
+}
+
+fn tooltip(art: &Art, view: &View, input: &Input, vis: Rect, zoom: f32) {
+    if let Some((text, bonuses, anchor)) = &view.touch_tooltip {
+        draw_tooltip_box(art, text, bonuses, *anchor, vis, zoom);
+        return;
+    }
+    if input.touch {
+        return;
+    }
+    let Some(text) = &view.tooltip else {
+        return;
+    };
+    draw_tooltip_box(art, text, &view.tooltip_bonuses, input.mouse, vis, zoom);
 }
 
 /// The Inari mark: one dot per icon colour around a pale centre.
@@ -3717,9 +3841,17 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
     undo
 }
 
-fn table(game: &mut Game, real: &Input, art: &Art, view: &mut View, menu: &mut bool) {
+fn table(
+    game: &mut Game,
+    real: &Input,
+    art: &Art,
+    view: &mut View,
+    menu: &mut bool,
+    vis: Rect,
+    zoom: f32,
+) {
     let viewer = game.human;
-    draw_table(game, real, art, view, menu);
+    draw_table(game, real, art, view, menu, vis, zoom);
     if game.human != viewer {
         // Discard private hover/zoom state and redraw the entire frame before
         // presenting a new seat. No second action can fire during that redraw.
@@ -3727,11 +3859,19 @@ fn table(game: &mut Game, real: &Input, art: &Art, view: &mut View, menu: &mut b
             tab: view.tab,
             ..View::default()
         };
-        draw_table(game, &Input::blocked(), art, view, menu);
+        draw_table(game, &Input::blocked(), art, view, menu, vis, zoom);
     }
 }
 
-fn draw_table(game: &mut Game, real: &Input, art: &Art, view: &mut View, menu: &mut bool) {
+fn draw_table(
+    game: &mut Game,
+    real: &Input,
+    art: &Art,
+    view: &mut View,
+    menu: &mut bool,
+    vis: Rect,
+    zoom: f32,
+) {
     view.zoom = None;
     view.tooltip = None;
     view.tooltip_bonuses.clear();
@@ -3742,10 +3882,21 @@ fn draw_table(game: &mut Game, real: &Input, art: &Art, view: &mut View, menu: &
     if pinned && (real.click || real.right_click) {
         view.pinned = None;
     }
-    let real = if pinned { &blocked } else { real };
+    // A touch tooltip takes the next tap/long-press to dismiss cleanly.
+    let had_touch_tooltip = view.touch_tooltip.is_some();
+    if had_touch_tooltip && (real.click || real.right_click || !real.touch) {
+        view.touch_tooltip = None;
+    }
+    let modal = pinned || (had_touch_tooltip && (real.click || real.right_click));
+    let real = if modal { &blocked } else { real };
+    let steps_before = game.steps();
+    let popup_before = view.popup;
+    let safe_before = view.safe;
+    let safe_was_pinned = view.safe_pinned;
     let popup = view.popup.is_some();
     let safe_hover = view.safe.is_some_and(|(player, anchor)| {
-        anchor.contains(real.mouse)
+        view.safe_pinned
+            || anchor.contains(real.mouse)
             || safe_popup_rect(anchor, game.view.players[player].safe.len()).contains(real.mouse)
     });
     // A popup covers the table but leaves the choice panel and top bar live,
@@ -3785,36 +3936,70 @@ fn draw_table(game: &mut Game, real: &Input, art: &Art, view: &mut View, menu: &
     if popup {
         popup_window(game, real, art, view);
     } else {
-        safe_popup(game, real, art, view);
+        safe_popup(game, real, art, view, safe_was_pinned);
     }
     if let Some((age, set)) = view.clicked_achievement.take() {
         game.achieve_standard(age, set);
         view.choices_page = 0;
     }
+    // On touch, tapping or long-pressing an info-only item (special achievement,
+    // Decree, stack splay summary, score bonuses, hidden back) pins its tooltip.
+    if real.touch
+        && (real.click || real.right_click)
+        && let Some(text) = view.tooltip.clone()
+        && view.pinned.is_none()
+        && view.popup == popup_before
+        && view.safe == safe_before
+        && view.clicked_card.is_none()
+        && game.steps() == steps_before
+        && !*menu
+    {
+        view.touch_tooltip = Some((text, view.tooltip_bonuses.clone(), real.mouse));
+    }
     if view.zoom.is_some() {
         zoom_overlay(art, view, real);
     } else {
-        tooltip(art, view, real);
+        tooltip(art, view, real, vis, zoom);
     }
-    pinned_card(art, view);
+    pinned_card(art, view, vis, zoom);
 }
 
-/// The right-clicked card, full size over a dimmed table.
-fn pinned_card(art: &Art, view: &View) {
+/// The right-clicked (or long-pressed) card, full size over a dimmed table.
+fn pinned_card(art: &Art, view: &View, vis: Rect, zoom: f32) {
     let Some(id) = view.pinned else {
         return;
     };
-    draw_rectangle(0., 0., W, H, pal().scrim);
-    gfx::cover("pinned", Rect::new(0., 0., W, H));
-    let (w, h) = (700., 500.);
-    let r = Rect::new((W - w) / 2., (H - h) / 2. - 14., w, h);
-    rrect(Rect::new(r.x + 6., r.y + 9., w, h), 23., pal().card_shadow);
+    let cover = Rect::new(
+        vis.x.min(0.),
+        vis.y.min(0.),
+        vis.right().max(W) - vis.x.min(0.),
+        vis.bottom().max(H) - vis.y.min(0.),
+    );
+    draw_rectangle(cover.x, cover.y, cover.w, cover.h, pal().scrim);
+    gfx::cover("pinned", cover);
+    let inv = 1. / zoom.max(1.);
+    let (w, h) = (700. * inv, 500. * inv);
+    let center = if zoom > 1.01 {
+        vis.center()
+    } else {
+        vec2(W / 2., H / 2.)
+    };
+    let r = Rect::new(center.x - w / 2., center.y - h / 2. - 14. * inv, w, h);
+    rrect(
+        Rect::new(r.x + 6. * inv, r.y + 9. * inv, w, h),
+        23. * inv,
+        pal().card_shadow,
+    );
     art.draw_full(id, r);
     centered(
-        "Click anywhere to close",
-        W / 2.,
-        r.bottom() + 32.,
-        15.,
+        if gfx::is_touch_pointer() {
+            "Tap anywhere to close"
+        } else {
+            "Click anywhere to close"
+        },
+        center.x,
+        r.bottom() + 32. * inv,
+        15. * inv,
         pal().muted,
         false,
     );
@@ -3865,7 +4050,7 @@ fn strength_slider(
 ) {
     let track = Rect::new(x + 8., top + 11., full - 16., 6.);
     let hit = Rect::new(x, top, full, 28.);
-    if input.click && hit.contains(input.mouse) {
+    if input.press && hit.contains(input.mouse) {
         *dragging = true;
     }
     if !input.held {
@@ -3875,6 +4060,7 @@ fn strength_slider(
         let t = ((input.mouse.x - track.x) / track.w).clamp(0.0, 1.0);
         (settings.elo, settings.sims, settings.temperature) = strength::from_slider(t);
         gfx::drop_focus();
+        gfx::claim_touch_drag();
         gfx::cursor(CursorIcon::Grabbing);
     } else if hit.contains(input.mouse) {
         gfx::cursor(CursorIcon::Grab);
@@ -4264,6 +4450,144 @@ fn setup(
     None
 }
 
+/// Maximum camera zoom multiplier over the fit-to-window scale.
+const MAX_ZOOM: f32 = 5.0;
+
+/// In-app camera for pinch-to-zoom and panning over the 1840x960 canvas.
+/// Keeps text and procedural sprites crisp at any zoom level.
+struct Camera {
+    zoom: f32,
+    pan: Vec2,
+    art_density: f32,
+    panning: bool,
+}
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            art_density: 0.0,
+            panning: false,
+        }
+    }
+}
+impl Camera {
+    fn fit_density(px_size: Vec2) -> f32 {
+        (px_size.x / W).min(px_size.y / H).max(0.1)
+    }
+    fn zoomed(&self) -> bool {
+        self.zoom > 1.01
+    }
+    fn reset(&mut self) {
+        self.zoom = 1.0;
+        self.pan = Vec2::ZERO;
+        self.panning = false;
+    }
+    fn clamp_pan(&mut self, px_size: Vec2) {
+        if self.zoom <= 1.001 {
+            self.zoom = 1.0;
+            self.pan = Vec2::ZERO;
+            return;
+        }
+        let d = Self::fit_density(px_size) * self.zoom;
+        let vis = px_size / d;
+        let max_pan = ((vec2(W, H) - vis) / 2.).max(Vec2::ZERO);
+        self.pan = self.pan.clamp(-max_pan, max_pan);
+    }
+    /// Applies a pinch/zoom gesture in physical pixels, keeping the table point
+    /// under `center_px - pan_px` anchored at `center_px`.
+    fn apply_pinch(&mut self, px_size: Vec2, center_px: Vec2, pan_px: Vec2, scale: f32) {
+        let fit = Self::fit_density(px_size);
+        let z0 = self.zoom;
+        let z1 = (z0 * scale).clamp(1.0, MAX_ZOOM);
+        let d0 = fit * z0;
+        let d1 = fit * z1;
+        let half = px_size / 2.;
+        let prev_center = center_px - pan_px;
+        self.pan += (center_px - half) / d1 - (prev_center - half) / d0;
+        self.zoom = z1;
+        self.clamp_pan(px_size);
+    }
+    fn apply_pan(&mut self, px_size: Vec2, delta_canvas: Vec2) {
+        self.pan += delta_canvas;
+        self.clamp_pan(px_size);
+    }
+    /// Scales the canvas to fit the window at the current zoom and returns
+    /// `(origin, visible_rect)` in points.
+    fn fit(&mut self, ctx: &egui::Context) -> (Vec2, Rect) {
+        let density = ctx.pixels_per_point();
+        let screen = ctx.content_rect();
+        let px_size = screen.size() * density;
+        self.clamp_pan(px_size);
+        let wanted = Self::fit_density(px_size) * self.zoom;
+        if (wanted - density).abs() > 1e-4 {
+            // Applies from the next frame, which egui paints at once.
+            ctx.set_pixels_per_point(wanted);
+        }
+        let max_pan_now = ((vec2(W, H) - screen.size()) / 2.).max(Vec2::ZERO);
+        let pan_now = self.pan.clamp(-max_pan_now, max_pan_now);
+        let origin = screen.min.to_vec2() + (screen.size() - vec2(W, H)) / 2. + pan_now;
+        let vis = Rect::new(
+            screen.min.x - origin.x,
+            screen.min.y - origin.y,
+            screen.width(),
+            screen.height(),
+        );
+        (origin, vis)
+    }
+    /// Density to pass to `Art::begin_frame`: held steady during active
+    /// pinching so frames stay smooth, then updated once the pinch settles.
+    fn art_density(&mut self, current_density: f32, pinching: bool) -> f32 {
+        if self.art_density <= 0. || !pinching {
+            self.art_density = current_density;
+        }
+        self.art_density
+    }
+}
+
+fn zoom_reset_rect(zoom: f32, vis: Rect) -> Rect {
+    let inv = 1. / zoom.max(1.);
+    let (w, h, m) = (118. * inv, 34. * inv, 12. * inv);
+    Rect::new(vis.right() - w - m, vis.bottom() - h - m, w, h)
+}
+
+fn zoom_reset_pill(zoom: f32, vis: Rect, input: &Input) -> bool {
+    let inv = 1. / zoom.max(1.);
+    let r = zoom_reset_rect(zoom, vis);
+    gfx::cover("zoom-reset", r);
+    let hover = r.contains(input.mouse);
+    let p = pal();
+    let Control { fill, edge, ink } = if hover {
+        Control {
+            fill: p.primary_hover,
+            ..p.primary
+        }
+    } else {
+        p.primary
+    };
+    if hover {
+        gfx::cursor(CursorIcon::PointingHand);
+    }
+    rrect(
+        Rect::new(r.x + 2. * inv, r.y + 3. * inv, r.w, r.h),
+        17. * inv,
+        p.shadow,
+    );
+    rrect(r, 17. * inv, edge);
+    rrect(inset(r, 1. * inv), 16. * inv, fill);
+    let label = format!("{zoom:.1}×  Reset");
+    let size = 14. * inv;
+    centered(
+        &label,
+        r.center().x,
+        r.y + r.h / 2. + size * 0.36,
+        size,
+        ink,
+        true,
+    );
+    hover && input.click
+}
+
 /// The desktop/web app: the setup screen, then the table.
 pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
@@ -4281,6 +4605,8 @@ pub struct App {
     menu: bool,
     error: String,
     view: View,
+    camera: Camera,
+    touch: gfx::TouchTracker,
     /// The theme egui's own widgets were last styled for.
     styled: Option<Theme>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -4332,6 +4658,8 @@ impl App {
             menu: true,
             error: String::new(),
             view: View::default(),
+            camera: Camera::default(),
+            touch: gfx::TouchTracker::default(),
             styled: None,
             #[cfg(not(target_arch = "wasm32"))]
             smoke_frames: 0,
@@ -4345,19 +4673,6 @@ impl App {
         }
     }
 
-    /// Scales the canvas to fit the window and returns its origin in points.
-    fn fit(ctx: &egui::Context) -> Vec2 {
-        let density = ctx.pixels_per_point();
-        let pixels = ctx.content_rect().size() * density;
-        let wanted = (pixels.x / W).min(pixels.y / H).max(0.1);
-        if (wanted - density).abs() > 1e-4 {
-            // Applies from the next frame, which egui paints at once.
-            ctx.set_pixels_per_point(wanted);
-        }
-        let screen = ctx.content_rect();
-        screen.min.to_vec2() + (screen.size() - vec2(W, H)) / 2.
-    }
-
     fn keys(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         if gfx::key_pressed(KeyCode::F11) {
@@ -4368,8 +4683,11 @@ impl App {
             let view = &mut self.view;
             if !self.menu && view.pinned.is_some() {
                 view.pinned = None;
+            } else if !self.menu && view.touch_tooltip.is_some() {
+                view.touch_tooltip = None;
             } else if !self.menu && view.safe.is_some() {
                 view.safe = None;
+                view.safe_pinned = false;
             } else if !self.menu && view.popup.is_some() {
                 view.popup = None;
             } else if self.game.is_some() {
@@ -4644,27 +4962,62 @@ fn save_screenshot(image: &egui::ColorImage, path: &std::path::Path) -> Result<(
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let origin = Self::fit(&ctx);
+        let cur_density = ctx.pixels_per_point();
+        let px_size = ctx.content_rect().size() * cur_density;
+        let touch = self.touch.step(&ctx, px_size);
+        let pinching = touch.multitouch || touch.pinch.is_some();
+        if let Some((center_px, pan_px, scale)) = touch.pinch {
+            self.camera.panning = false;
+            self.camera.apply_pinch(px_size, center_px, pan_px, scale);
+        }
+        if touch.drag.is_none() || touch.multitouch || !self.camera.zoomed() {
+            self.camera.panning = false;
+        }
+        // If a single-finger drag is already locked to camera panning, apply it
+        // before drawing so the table moves with zero frame latency.
+        if self.camera.panning
+            && let Some((_, delta_px)) = touch.drag
+        {
+            self.camera
+                .apply_pan(px_size, delta_px / cur_density.max(0.01));
+        }
+        let (origin, vis) = self.camera.fit(&ctx);
         THEME.set(self.settings.theme);
         if self.styled != Some(self.settings.theme) {
             gfx::apply_theme(&ctx, pal());
             self.styled = Some(self.settings.theme);
         }
-        gfx::begin(&ctx, origin);
+        gfx::begin(&ctx, origin, touch, self.camera.panning);
         // A match shows the rule it plays; new matches play the printed one.
         let martian_internet_printed = self
             .game
             .as_ref()
             .is_none_or(|g| g.view.martian_internet_printed);
-        self.art
-            .begin_frame(ctx.pixels_per_point(), martian_internet_printed);
-        let input = Input::read();
+        let art_density = self.camera.art_density(cur_density, pinching);
+        self.art.begin_frame(art_density, martian_internet_printed);
+        let real_input = Input::read(self.camera.zoomed());
+        let over_zoom_pill = self.camera.zoomed()
+            && zoom_reset_rect(self.camera.zoom, vis).contains(real_input.mouse);
+        let blocked = Input::blocked();
+        let input = if over_zoom_pill {
+            &blocked
+        } else {
+            &real_input
+        };
         self.keys(&ctx);
         self.update();
         if self.menu {
-            self.setup_screen(&ctx, &input);
+            self.setup_screen(&ctx, input);
         } else if let Some(g) = &mut self.game {
-            table(g, &input, &self.art, &mut self.view, &mut self.menu);
+            table(
+                g,
+                input,
+                &self.art,
+                &mut self.view,
+                &mut self.menu,
+                vis,
+                self.camera.zoom,
+            );
             let settings = &mut self.settings;
             if g.two_player && (settings.human != g.human || settings.auto_switch != g.auto_switch)
             {
@@ -4675,7 +5028,23 @@ impl eframe::App for App {
                 }
             }
         }
-        let animating = gfx::end();
+        if self.camera.zoomed() && zoom_reset_pill(self.camera.zoom, vis, &real_input) {
+            self.camera.reset();
+            ctx.request_repaint();
+        }
+        let (animating, drag_claimed) = gfx::end();
+        let mut panned_now = false;
+        if !self.camera.panning
+            && !drag_claimed
+            && self.camera.zoomed()
+            && !touch.multitouch
+            && let Some((_, delta_px)) = touch.drag
+        {
+            self.camera.panning = true;
+            self.camera
+                .apply_pan(px_size, delta_px / cur_density.max(0.01));
+            panned_now = true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.smoke(&ctx);
         // egui paints again on any input. Between inputs, keep painting only
@@ -4683,6 +5052,11 @@ impl eframe::App for App {
         let busy = self.is_opening()
             || self.request.is_some()
             || self.game.as_ref().is_some_and(Game::waiting_on_ai);
+        if touch.clear_hover_next || panned_now {
+            ctx.request_repaint();
+        } else if let Some(wait) = touch.repaint_in {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
         #[cfg(target_arch = "wasm32")]
         if busy {
             ctx.request_repaint();
@@ -4965,5 +5339,38 @@ mod tests {
             assert!(rects.windows(2).all(|w| w[0].right() + 8. < w[1].x));
         }
         assert!(POPUP_AREA.bottom() < CHOICE_Y);
+    }
+
+    #[test]
+    fn camera_pinch_keeps_anchor_fixed_and_clamps_pan() {
+        let px_size = vec2(W, H);
+        let mut cam = Camera::default();
+
+        // Zoom 2x anchored at the top-left corner (0, 0): canvas (0, 0) stays at (0, 0).
+        cam.apply_pinch(px_size, Vec2::ZERO, Vec2::ZERO, 2.0);
+        assert!((cam.zoom - 2.0).abs() < 1e-4);
+        assert!((cam.pan - vec2(W / 4., H / 4.)).length() < 1e-3);
+
+        // Zooming back out to 1x restores pan to zero cleanly.
+        cam.apply_pinch(px_size, Vec2::ZERO, Vec2::ZERO, 0.5);
+        assert_eq!(cam.zoom, 1.0);
+        assert_eq!(cam.pan, Vec2::ZERO);
+
+        // Extreme pan clamps to the table edges.
+        cam.apply_pinch(px_size, px_size / 2., Vec2::ZERO, 2.0);
+        cam.apply_pan(px_size, vec2(1e4, -1e4));
+        assert!((cam.pan.x - W / 4.).abs() < 1e-3);
+        assert!((cam.pan.y + H / 4.).abs() < 1e-3);
+
+        // Sprite density stays frozen while pinching and snaps when settled.
+        assert_eq!(cam.art_density(1.0, false), 1.0);
+        assert_eq!(cam.art_density(2.0, true), 1.0);
+        assert_eq!(cam.art_density(2.0, false), 2.0);
+
+        // Reset pill always sits inside the visible viewport.
+        let vis = Rect::new(200., 100., W / 2., H / 2.);
+        let pill = zoom_reset_rect(2.0, vis);
+        assert!(vis.contains(vec2(pill.x, pill.y)));
+        assert!(vis.contains(vec2(pill.right(), pill.bottom())));
     }
 }

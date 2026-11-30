@@ -75,6 +75,7 @@ fn main() {
         let Some(window) = web_sys::window() else {
             return;
         };
+        install_pointer_type_listener(&window);
         let Some(document) = window.document() else {
             return;
         };
@@ -102,6 +103,32 @@ fn main() {
             }
         }
     });
+}
+
+/// Tracks whether the active pointer is touch or mouse in capture phase, before
+/// eframe's canvas listeners run. On mobile browsers `pointerdown` fires before
+/// `touchstart`, so without this the first touch would look like a mouse click.
+#[cfg(target_arch = "wasm32")]
+fn install_pointer_type_listener(window: &web_sys::Window) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_capture(true);
+    let callback = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(
+        |event: web_sys::PointerEvent| match event.pointer_type().as_str() {
+            "touch" => gfx::set_touch_pointer(true),
+            "mouse" => gfx::set_touch_pointer(false),
+            _ => {}
+        },
+    );
+    for name in ["pointerdown", "pointermove"] {
+        let _ = window.add_event_listener_with_callback_and_add_event_listener_options(
+            name,
+            callback.as_ref().unchecked_ref(),
+            &options,
+        );
+    }
+    callback.forget();
 }
 
 /// WSLg's compositor (Weston 9) segfaults when a native Wayland window is

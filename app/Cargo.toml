@@ -28,5 +28,5 @@ winit = { version = "=0.30.13", default-features = false, features = ["x11", "wa
 js-sys = "=0.3.107"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
-web-sys = { version = "=0.3.107", features = ["Document", "Element", "HtmlCanvasElement", "Node", "Storage", "Window"] }
+web-sys = { version = "=0.3.107", features = ["AddEventListenerOptions", "Document", "Element", "EventTarget", "HtmlCanvasElement", "Node", "PointerEvent", "Storage", "Window"] }
 web-time = "=1.1.0"
