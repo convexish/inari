@@ -19,7 +19,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "app/web/index.html"
 
-LOADER = """<script>
+LOADER = """<script id="inari-wasm" type="application/octet-stream">
+__WASM__
+  </script>
+  <script>
 __GLUE__
 </script>
   <script>
@@ -27,23 +30,22 @@ __GLUE__
     // Inari uses right-click to enlarge cards; keep the browser menu out of the way.
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    const packed = Uint8Array.from(
-      atob(document.getElementById("inari-wasm").textContent.trim()),
-      (c) => c.charCodeAt(0),
-    );
-    new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip")))
-      .arrayBuffer()
-      .then((bytes) => wasm_bindgen({ module_or_path: bytes }))
-      .catch((error) => {
-        const loading = document.getElementById("inari-loading");
-        if (loading) {
-          loading.textContent = `Could not load Inari WebAssembly: ${error}`;
-        }
-        console.error(error);
-      });
-  </script>
-  <script id="inari-wasm" type="application/octet-stream">
-__WASM__
+    (async () => {
+      const packed = Uint8Array.from(
+        atob(document.getElementById("inari-wasm").textContent.trim()),
+        (c) => c.charCodeAt(0),
+      );
+      const bytes = await new Response(
+        new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip")),
+      ).arrayBuffer();
+      await wasm_bindgen({ module_or_path: bytes });
+    })().catch((error) => {
+      const loading = document.getElementById("inari-loading");
+      if (loading) {
+        loading.textContent = `Could not load Inari WebAssembly: ${error}`;
+      }
+      console.error(error);
+    });
   </script>"""
 
 
