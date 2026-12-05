@@ -341,7 +341,7 @@ impl Game {
         // is never suppressed, even when every remaining achievement goes.
         let reduce = batch.shortcut == Some(Shortcut::AnyOrder)
             && usize::from(batch.remaining) >= count
-            && self.position.dependencies_clear(
+            && self.dependencies_clear(
                 &[
                     ShortcutDependency::Move(Verb::Junk),
                     ShortcutDependency::JunkSpecial,

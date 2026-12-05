@@ -450,7 +450,7 @@ fn suppression_never_erases_live_score_membership_but_exact_decks_ignore_pile_ho
     let mut context = Context::new(A);
     context.source_card = Some(source);
     context.set_suppress_karma(true);
-    assert!(!game.position.dependencies_clear(
+    assert!(!game.dependencies_clear(
         &Game::move_dependencies(Verb::Meld, CHOSEN_SCORE, Destination::Board(Who::Executor)),
         context,
         false

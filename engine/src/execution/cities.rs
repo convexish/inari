@@ -737,7 +737,7 @@ impl Game {
     /// The ordinal of the regular action in progress when it is this
     /// player's own, for an Auspice choice made after an endorsement offer.
     pub(super) fn regular_action_in_progress(&self, player: Player) -> Option<u8> {
-        (1..=2).find(|&ordinal| self.own_regular_action(player, ordinal).is_some())
+        self.regular_action_ordinal(player)
     }
 
     /// Whether a top Figure's Dogma or share-draw karma that would fire for
@@ -943,7 +943,7 @@ fn karma_may_use_icon(
     if !fires_for_actor
         || karma
             .when
-            .is_some_and(|when| required_ordinal(when).is_some_and(|n| ordinal != Some(n)))
+            .is_some_and(|when| when.required_ordinal().is_some_and(|n| ordinal != Some(n)))
     {
         return false;
     }
@@ -956,15 +956,6 @@ fn karma_may_use_icon(
                 .any(|instruction| instruction_may_use_icon(instruction, watched)),
         },
         _ => false,
-    }
-}
-
-/// The regular-action ordinal a karma condition requires, when it names one.
-fn required_ordinal(cond: &Cond) -> Option<u8> {
-    match cond {
-        Cond::Action(ordinal) => Some(*ordinal),
-        Cond::All(conds) => conds.iter().find_map(required_ordinal),
-        _ => None,
     }
 }
 

@@ -200,33 +200,40 @@ fn splay_batch_requeries_legal_colors_and_offers_order_only_when_observable() {
         })
         .collect();
     assert_eq!(splays, [Color::Green, Color::Yellow, Color::Purple]);
-    // Outside karma, a live Shen Kuo could see each splay: a real order.
-    let mut f = Fixture::default();
-    for color in [Color::Red, Color::Blue] {
-        f.tech(color, 1, Zone::Board(A, color), vec![]);
-        f.tech(color, 2, Zone::Board(A, color), vec![]);
+    // Outside karma, Shen Kuo on A's board watches A's splays (a real order),
+    // while on B's board he watches only B's splays (stays reduced).
+    for (owner, expects_choice) in [(A, true), (B, false)] {
+        let mut f = Fixture::default();
+        for color in [Color::Red, Color::Blue] {
+            f.tech(color, 1, Zone::Board(A, color), vec![]);
+            f.tech(color, 2, Zone::Board(A, color), vec![]);
+        }
+        f.figure(Figure::ShenKuo, Zone::Board(owner, Color::Green));
+        let source = f.tech(
+            Color::Purple,
+            1,
+            Zone::Junk,
+            vec![Instruction::Splay(SplayStep {
+                who: Who::Executor,
+                choices: SplayChoices::Fixed {
+                    colors: ColorSet::Only(&Color::ALL),
+                    direction: Splay::Up,
+                    from: None,
+                },
+                targets: SplayTargets::Changes,
+                optional: false,
+                all: true,
+            })],
+        );
+        let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+        game.self_execute(source, Context::new(A)).unwrap();
+        if expects_choice {
+            let menu = decision(&mut game, &mut Vec::new());
+            assert_eq!(menu.options.len(), 2);
+        } else {
+            assert_eq!(finish(&mut game, &mut Vec::new()).1, 0);
+        }
     }
-    f.figure(Figure::ShenKuo, Zone::Board(B, Color::Green));
-    let source = f.tech(
-        Color::Purple,
-        1,
-        Zone::Junk,
-        vec![Instruction::Splay(SplayStep {
-            who: Who::Executor,
-            choices: SplayChoices::Fixed {
-                colors: ColorSet::Only(&Color::ALL),
-                direction: Splay::Up,
-                from: None,
-            },
-            targets: SplayTargets::Changes,
-            optional: false,
-            all: true,
-        })],
-    );
-    let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
-    game.self_execute(source, Context::new(A)).unwrap();
-    let menu = decision(&mut game, &mut Vec::new());
-    assert_eq!(menu.options.len(), 2);
 }
 
 #[test]
@@ -374,20 +381,22 @@ fn new_figures_block_only_reviewed_shortcut_dependencies_and_only_while_active()
                 oars
             };
             assert_eq!(
-                position.dependencies_clear(&affected, Context::new(A), false),
+                position.dependencies_clear(&affected, Context::new(A), false, None),
                 covered
             );
             let railroad = Game::move_dependencies(Verb::Return, build::HAND, Destination::Deck);
-            assert!(position.dependencies_clear(&railroad, Context::new(A), false));
+            assert!(position.dependencies_clear(&railroad, Context::new(A), false, None));
             assert!(position.dependencies_clear(
                 &[ShortcutDependency::Move(Verb::Junk)],
                 Context::new(A),
-                true
+                true,
+                None,
             ));
             assert!(position.dependencies_clear(
                 &[ShortcutDependency::JunkSpecial],
                 Context::new(A),
-                false
+                false,
+                None,
             ));
         }
     }

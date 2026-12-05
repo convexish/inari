@@ -2581,7 +2581,7 @@ impl Game {
                 // change the hand during the draws: a Figure watching draws
                 // or a hand-membership modifier switches to the literal
                 // final count, bounded publicly by the enabled catalog.
-                let guarded = self.position.dependencies_clear(
+                let guarded = self.dependencies_clear(
                     &[
                         crate::shortcuts::ShortcutDependency::Draw,
                         crate::shortcuts::ShortcutDependency::HandMembership,

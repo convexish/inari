@@ -268,9 +268,7 @@ impl Game {
     fn block_order_commutes(&self, block: Block, context: Context, splays: usize) -> bool {
         let commutes = block.shortcut == Some(Shortcut::AnyOrder)
             && (context.suppress_karma()
-                || self
-                    .position
-                    .dependencies_clear(&[ShortcutDependency::Splay], context, false))
+                || self.dependencies_clear(&[ShortcutDependency::Splay], context, false))
             && self.city_draws_cannot_exhaust(context.executor, splays);
         #[cfg(test)]
         let commutes = commutes && !self.shortcuts_disabled;

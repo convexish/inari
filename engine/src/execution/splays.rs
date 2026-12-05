@@ -104,9 +104,7 @@ impl Game {
                     _ => true,
                 });
             } else if before > 1
-                && self
-                    .position
-                    .dependencies_clear(&[ShortcutDependency::Splay], context, true)
+                && self.dependencies_clear(&[ShortcutDependency::Splay], context, true)
             {
                 let mut first_noop = true;
                 result.retain(|operation| match *operation {

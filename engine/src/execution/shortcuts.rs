@@ -1,6 +1,21 @@
 use super::*;
 
 impl Game {
+    /// Public-board and active-action Figure guard for a reduced phase.
+    pub(super) fn dependencies_clear(
+        &self,
+        dependencies: &[ShortcutDependency],
+        context: Context,
+        outside_piles: bool,
+    ) -> bool {
+        self.position.dependencies_clear(
+            dependencies,
+            context,
+            outside_piles,
+            self.regular_action_ordinal(self.position.turn_owner()),
+        )
+    }
+
     /// An authored mandatory claim-exhaustion loop may pick ages in ascending
     /// order: without changing score/board or reactions, claiming one age only
     /// changes that age's duplicate cost. Keep all back choices within the age.
@@ -26,7 +41,7 @@ impl Game {
             || targets
                 .iter()
                 .any(|target| target.physical != Zone::AvailableAchievements)
-            || !self.position.dependencies_clear(
+            || !self.dependencies_clear(
                 &[
                     ShortcutDependency::Move(Verb::Achieve),
                     ShortcutDependency::ClaimAchievement,
@@ -79,9 +94,7 @@ impl Game {
         // draw, so the order also needs the draws to be unable to exhaust.
         let canonical = matches!(step.choices, SplayChoices::Fixed { .. })
             && (context.suppress_karma()
-                || self
-                    .position
-                    .dependencies_clear(&[ShortcutDependency::Splay], context, false))
+                || self.dependencies_clear(&[ShortcutDependency::Splay], context, false))
             && (matches!(
                 step.choices,
                 SplayChoices::Fixed {
@@ -148,9 +161,7 @@ impl Game {
     }
 
     pub(super) fn resume_junk_available_specials(&mut self, context: Context, considered: u32) {
-        let reduce =
-            self.position
-                .dependencies_clear(&[ShortcutDependency::JunkSpecial], context, false);
+        let reduce = self.dependencies_clear(&[ShortcutDependency::JunkSpecial], context, false);
         #[cfg(test)]
         let reduce = reduce && !self.shortcuts_disabled;
         // Specials are singular public tokens, with no pile order, RNG, hidden
@@ -260,6 +271,7 @@ impl Game {
         context: Context,
         deck_targets: bool,
     ) -> bool {
+        let regular_ordinal = self.regular_action_ordinal(self.position.turn_owner());
         self.position.figures()
             && targets.iter().any(|target| {
                 let Zone::Board(owner, _) = target.physical else {
@@ -275,6 +287,7 @@ impl Game {
                             context,
                             deck_targets,
                             false,
+                            regular_ordinal,
                         )
                     })
                 })
@@ -347,9 +360,7 @@ impl Game {
             || targets
                 .iter()
                 .any(|target| target.physical != Zone::Hand(context.executor))
-            || !self
-                .position
-                .dependencies_clear(&dependencies, context, false)
+            || !self.dependencies_clear(&dependencies, context, false)
         {
             return;
         }
@@ -375,21 +386,23 @@ impl Game {
         if self.shortcuts_disabled {
             return;
         }
+        let shared_dependencies = [
+            ShortcutDependency::Move(Verb::Junk),
+            ShortcutDependency::ClaimAchievement,
+            ShortcutDependency::ClaimReaction,
+        ];
+        let owner_context = Context {
+            executor: context.executor.opponent(),
+            ..context
+        };
         if targets.len() != 2
             || step.verb != Verb::Junk
             || targets
                 .iter()
                 .any(|target| target.physical != Zone::AvailableAchievements)
             || !self.owner_runs_this_effect_next(context)
-            || !self.position.dependencies_clear(
-                &[
-                    ShortcutDependency::Move(Verb::Junk),
-                    ShortcutDependency::ClaimAchievement,
-                    ShortcutDependency::ClaimReaction,
-                ],
-                context,
-                false,
-            )
+            || !self.dependencies_clear(&shared_dependencies, context, false)
+            || !self.dependencies_clear(&shared_dependencies, owner_context, false)
         {
             return;
         }
@@ -495,9 +508,7 @@ impl Game {
         }
         if self.position.figures() {
             let dependencies = Self::move_dependencies(batch.verb, batch.from, batch.to);
-            if !self
-                .position
-                .dependencies_clear(&dependencies, context, outside_piles)
+            if !self.dependencies_clear(&dependencies, context, outside_piles)
                 || self.exposure_blocks(targets, &dependencies, context, outside_piles)
             {
                 return;
@@ -722,9 +733,7 @@ impl Game {
             {
                 dependencies.push(ShortcutDependency::ScoreMembership);
             }
-            if !self
-                .position
-                .dependencies_clear(&dependencies, context, outside_piles)
+            if !self.dependencies_clear(&dependencies, context, outside_piles)
                 || self.exposure_blocks(targets, &dependencies, context, outside_piles)
             {
                 return all;

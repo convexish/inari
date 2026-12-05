@@ -413,9 +413,12 @@ fn shortcut_guards_include_city_consequences() {
             let card = Card::from_code(figure.code()).unwrap();
             let zone = Zone::Board(A, card.color);
             layout.add(card, zone);
-            layout
-                .position(expansions)
-                .dependencies_clear(&[dependency], Context::new(A), false)
+            layout.position(expansions).dependencies_clear(
+                &[dependency],
+                Context::new(A),
+                false,
+                None,
+            )
         });
         assert_eq!(clear, [true, false], "{figure:?} {dependency:?}");
     }
@@ -428,11 +431,11 @@ fn shortcut_guards_include_city_consequences() {
         layout.add(card, zone);
         let position = layout.position(Expansions::FIGURES.union(Expansions::CITIES));
         assert!(
-            position.dependencies_clear(&[Move(Verb::Junk)], Context::new(A), true),
+            position.dependencies_clear(&[Move(Verb::Junk)], Context::new(A), true, None),
             "{figure:?}"
         );
         assert!(
-            !position.dependencies_clear(&[Move(Verb::Junk)], Context::new(A), false),
+            !position.dependencies_clear(&[Move(Verb::Junk)], Context::new(A), false, None),
             "{figure:?}"
         );
     }

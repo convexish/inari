@@ -91,7 +91,7 @@ impl Game {
         }
         let context = progress.context;
         let score_zone = Zone::Score(context.executor.opponent());
-        if !self.position.dependencies_clear(
+        if !self.dependencies_clear(
             &[
                 ShortcutDependency::Move(Verb::Return),
                 ShortcutDependency::ScoreMembership,
@@ -137,9 +137,7 @@ impl Game {
             return;
         }
         let dependencies = [ShortcutDependency::Move(Verb::Return)];
-        if !self
-            .position
-            .dependencies_clear(&dependencies, context, true)
+        if !self.dependencies_clear(&dependencies, context, true)
             || self.exposure_blocks(targets, &dependencies, context, true)
         {
             return;

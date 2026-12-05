@@ -55,9 +55,11 @@ same menu.
 ## Figure guard
 
 Each Figure's dependencies derive from its declaration
-(`Figure::shortcut_dependencies`). A reduction is blocked when a top Figure
-on either board, or one covered in a candidate's stack, has an intersecting
-dependency. Inside suppressed karma, Would/When clauses cannot fire.
+(`Figure::shortcut_dependencies`, `Position::figure_blocks`). A reduction is
+blocked when a top Figure on either board, or one covered in a candidate's
+stack, has an active `Each` modifier or Would/When clause whose trigger, actor
+and regular-action timing (`Cond::Action`) can observe the reduced phase.
+Inside suppressed karma, Would/When clauses cannot fire.
 
 ## Random-play oracle
 

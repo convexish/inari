@@ -242,11 +242,7 @@ fn membership_guards_are_live_even_when_would_is_suppressed() {
                 },
                 Destination::Board(Who::Executor),
             );
-            assert!(
-                !game
-                    .position
-                    .dependencies_clear(&dependencies, context, false)
-            );
+            assert!(!game.dependencies_clear(&dependencies, context, false));
         }
     }
 }
@@ -261,7 +257,7 @@ fn movement_hooks_and_candidate_figures_disable_the_entire_remaining_phase() {
         let zone = if candidate {
             Zone::Score(A)
         } else {
-            Zone::Board(A, Color::Red)
+            Zone::Board(B, Color::Red)
         };
         let figure = f.figure(Figure::Kalashnikov, zone);
         let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
@@ -276,13 +272,33 @@ fn movement_hooks_and_candidate_figures_disable_the_entire_remaining_phase() {
                 Alternative::Move { target: TargetDescriptor::Known { card, .. }, .. } if *card == figure)));
         }
     }
+    // Kalashnikov watches only opponent melds, so on A's own board Translation
+    // keeps its color grouping.
+    let mut f = Fixture::default();
+    let source = f.card("B033", Zone::Junk);
+    f.figure(Figure::Kalashnikov, Zone::Board(A, Color::Red));
+    let cards = [
+        f.card("B001", Zone::Score(A)),
+        f.card("B008", Zone::Score(A)),
+    ];
+    let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+    invoke(&mut game, source, 0, Context::new(A));
+    let menu = decision(&mut game, &mut Vec::new());
+    let expected = *cards
+        .iter()
+        .min_by_key(|&&card| game.position.card(card).color as u8)
+        .unwrap();
+    assert_eq!(menu.options.len(), 2);
+    assert!(menu.options.contains(&Alternative::Decline));
+    assert!(menu.options.iter().any(|o| matches!(o,
+        Alternative::Move { target: TargetDescriptor::Known { card, .. }, .. } if *card == expected)));
 }
 
 #[test]
 fn suppressed_movement_hooks_do_not_block_proven_translation_grouping() {
     let mut f = Fixture::default();
     let source = f.card("B033", Zone::Junk);
-    f.figure(Figure::Kalashnikov, Zone::Board(A, Color::Red));
+    f.figure(Figure::Kalashnikov, Zone::Board(B, Color::Red));
     let cards = [
         f.card("B001", Zone::Score(A)),
         f.card("B008", Zone::Score(A)),

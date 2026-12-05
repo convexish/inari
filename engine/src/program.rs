@@ -1533,6 +1533,15 @@ impl Cond {
         }
     }
 
+    /// The regular-action ordinal this condition requires, when it names one.
+    pub(crate) fn required_ordinal(&self) -> Option<u8> {
+        match self {
+            Self::Action(ordinal) => Some(*ordinal),
+            Self::All(conds) => conds.iter().find_map(Self::required_ordinal),
+            _ => None,
+        }
+    }
+
     /// Whether a karma condition, evaluated with its operand bound, reads the
     /// operand's front.
     pub(crate) fn reads_card_front(&self) -> bool {

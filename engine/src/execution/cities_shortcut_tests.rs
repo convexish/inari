@@ -71,16 +71,21 @@ const SPLAY_ALL_LEFT: Instruction = Instruction::Splay(SplayStep {
 
 /// Three two-card piles whose covered cards show different bonuses under
 /// Left; `base_twos` Base cards at the request age, plus one City there.
-fn splay_batch(base_twos: usize, hawking: bool) -> (Position, CardId) {
+fn splay_batch(base_twos: usize, hawking: Option<Player>) -> (Position, CardId) {
     let mut f = Fixture::default();
     for (color, bonus) in [(Color::Red, 5), (Color::Blue, 3), (Color::Green, 4)] {
         let covered = f.tech(color, 1, Zone::Board(A, color), vec![]);
         f.cards[usize::from(covered.0)].symbols[3] = Symbol::Bonus(bonus);
         f.tech(color, 2, Zone::Board(A, color), vec![]);
     }
-    if hawking {
+    if let Some(owner) = hawking {
         let card = Card::from_code(Figure::StephenHawking.code()).unwrap();
-        f.add(card, Zone::Board(B, Color::Blue));
+        f.add(card, Zone::Board(owner, Color::Blue));
+        if owner == A {
+            for _ in 0..base_twos {
+                f.tech(Color::Yellow, 10, Zone::Deck(Deck::base(10)), vec![]);
+            }
+        }
     }
     for _ in 0..base_twos {
         f.tech(Color::Yellow, 2, Zone::Deck(Deck::base(2)), vec![]);
@@ -98,17 +103,20 @@ fn splay_batch(base_twos: usize, hawking: bool) -> (Position, CardId) {
 fn a_cities_splay_batch_takes_one_order_only_when_its_draws_cannot_exhaust() {
     // Ample Base supply: one canonical order reaches the only outcome every
     // order reaches (the first splay draws the City, the rest skip).
-    let (position, source) = splay_batch(3, false);
+    let (position, source) = splay_batch(3, None);
     assert_eq!(compare(position, Expansions::CITIES, source), (1, 6));
     // An empty supply: the first splay's draw ends the game, so the pile
     // splayed first matters and every order stays a choice.
-    let (position, source) = splay_batch(0, false);
+    let (position, source) = splay_batch(0, None);
     let (reduced, manual) = compare(position, Expansions::CITIES, source);
     assert_eq!(reduced, manual);
-    // Hawking watches draws: with Cities every splay draws, so the guard keeps
-    // the choice even with an ample supply.
+    // Hawking watches only his owner's draws: on B's board A's City splay
+    // stays reduced, while on A's board it keeps the order choice even with an
+    // ample supply.
     let both = Expansions::FIGURES.union(Expansions::CITIES);
-    let (position, source) = splay_batch(9, true);
+    let (position, source) = splay_batch(9, Some(B));
+    assert_eq!(compare(position, both, source), (1, 6));
+    let (position, source) = splay_batch(9, Some(A));
     let (reduced, manual) = compare(position, both, source);
     assert_eq!(reduced, manual);
 }

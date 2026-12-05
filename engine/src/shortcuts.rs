@@ -28,6 +28,20 @@ pub enum ShortcutDependency {
     JunkSpecial,
 }
 
+fn each_dependency(each: Each) -> ShortcutDependency {
+    use ShortcutDependency::*;
+    match each {
+        Each::Icons => IconQuery,
+        Each::Score => ScoreQuery,
+        Each::Achievements => AchievementQuery,
+        Each::Claims | Each::AvailableAchievements => ClaimAchievement,
+        Each::DogmaSources => Dogma,
+        Each::HandMembership => HandMembership,
+        Each::ScoreMembership => ScoreMembership,
+        Each::SpecialRequirements => SpecialRequirement,
+    }
+}
+
 impl Figure {
     /// Everything a live Figure could observe, derived from its declaration:
     /// each clause's trigger, each Each modifier's queries, and the natives
@@ -39,34 +53,22 @@ impl Figure {
         for karma in def.karma {
             match karma.on {
                 On::Move(verbs) => out.extend(verbs.iter().map(|&verb| Move(verb))),
-                On::Draw | On::DrawAction => out.push(Draw),
-                On::Dogma(_) | On::Ineligible => out.push(Dogma),
-                On::ShareDraw | On::NoShareDraw => out.push(Draw),
-                On::MeldAction => out.push(Move(Verb::Meld)),
+                On::Draw => out.push(Draw),
+                On::Dogma(_) | On::Ineligible | On::ShareDraw | On::NoShareDraw => out.push(Dogma),
+                On::DrawAction | On::MeldAction | On::IssueDecree | On::ThisMelded => {}
                 On::Effect | On::DogmaEffect | On::DemandAgainst => out.push(EffectValues),
-                On::IssueDecree => {}
                 On::Claim => out.extend([Move(Verb::Achieve), ClaimReaction]),
                 On::Splay(_) => out.push(Splay),
                 On::Exchange => out.push(Exchange),
                 On::Win => out.push(Win),
                 On::Fade => out.push(Fade),
-                On::ThisMelded => out.push(Move(Verb::Meld)),
             }
             if karma.body == Body::Native(KarmaNative::Kepler) {
                 out.push(EffectValues);
             }
         }
-        for each in def.each {
-            out.push(match each {
-                Each::Icons => IconQuery,
-                Each::Score => ScoreQuery,
-                Each::Achievements => AchievementQuery,
-                Each::Claims | Each::AvailableAchievements => ClaimAchievement,
-                Each::DogmaSources => Dogma,
-                Each::HandMembership => HandMembership,
-                Each::ScoreMembership => ScoreMembership,
-                Each::SpecialRequirements => SpecialRequirement,
-            });
+        for &each in def.each {
+            out.push(each_dependency(each));
         }
         out
     }
@@ -106,8 +108,73 @@ impl Position {
         std::borrow::Cow::Owned(out)
     }
 
+    /// Whether one Would/When karma clause on `owner`'s board could fire during
+    /// a reduced phase whose operations execute under `context`.
+    /// `regular_ordinal` is the nearest active action frame's regular ordinal
+    /// when it belongs to the turn owner (matching `Game::own_regular_action`),
+    /// or `None` during free actions and non-action frames.
+    #[allow(clippy::too_many_arguments)]
+    fn karma_blocks(
+        &self,
+        figure: Figure,
+        owner: Player,
+        karma: Karma,
+        dependencies: &[ShortcutDependency],
+        context: crate::Context,
+        outside_piles: bool,
+        regular_ordinal: Option<u8>,
+    ) -> bool {
+        use ShortcutDependency::*;
+        // A clause gated on its owner's Nth regular action cannot fire on
+        // another player's turn, during a free action, or during a different
+        // regular action ordinal.
+        if karma
+            .when
+            .and_then(Cond::required_ordinal)
+            .is_some_and(|ordinal| self.turn_owner != owner || regular_ordinal != Some(ordinal))
+        {
+            return false;
+        }
+        let actor_matches = match karma.actor {
+            Who::Executor => context.executor == owner,
+            Who::Opponent => context.executor == owner.opponent(),
+            Who::Either | Who::Demander => true,
+        };
+        let matched = match karma.on {
+            // Homer and Nightingale guard hand and score cards only; a sweep
+            // that cannot select either (decks, the junk without von Braun)
+            // never meets them.
+            On::Move(verbs) => {
+                actor_matches
+                    && !(outside_piles && matches!(figure, Figure::Homer | Figure::Nightingale))
+                    && verbs.iter().any(|&verb| dependencies.contains(&Move(verb)))
+            }
+            On::Draw => actor_matches && dependencies.contains(&Draw),
+            On::Splay(_) => actor_matches && dependencies.contains(&Splay),
+            On::Claim => {
+                actor_matches
+                    && (dependencies.contains(&Move(Verb::Achieve))
+                        || dependencies.contains(&ClaimReaction))
+            }
+            On::Dogma(_) | On::Ineligible | On::ShareDraw | On::NoShareDraw => {
+                dependencies.contains(&Dogma)
+            }
+            On::Effect | On::DogmaEffect | On::DemandAgainst => {
+                dependencies.contains(&EffectValues)
+            }
+            On::Exchange => dependencies.contains(&Exchange),
+            On::Win => dependencies.contains(&Win),
+            On::Fade => dependencies.contains(&Fade),
+            On::DrawAction | On::MeldAction | On::IssueDecree | On::ThisMelded => false,
+        };
+        matched
+            || (karma.body == Body::Native(KarmaNative::Kepler)
+                && dependencies.contains(&EffectValues))
+    }
+
     /// Whether a Figure could observe a reduced move with these dependencies.
     /// `live` is false for a covered Figure that the move might expose.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn figure_blocks(
         &self,
         figure: Figure,
@@ -116,32 +183,37 @@ impl Position {
         context: crate::Context,
         outside_piles: bool,
         live: bool,
+        regular_ordinal: Option<u8>,
     ) -> bool {
         let dependencies = &self.consequence_dependencies(dependencies, outside_piles)[..];
-        figure.shortcut_dependencies().iter().any(|dependency| {
-            dependencies.contains(dependency)
+        let def = figure.def();
+        if def.each.iter().any(|&each| {
+            let dependency = each_dependency(each);
+            dependencies.contains(&dependency)
                 && match dependency {
-                    // Suppressed karma cannot discover Would/When.
-                    ShortcutDependency::Move(_) | ShortcutDependency::ClaimReaction
-                        if context.suppress_karma() =>
-                    {
-                        false
-                    }
-                    // Homer and Nightingale guard hand and score cards only;
-                    // a sweep that cannot select either (decks, the junk
-                    // without von Braun) never meets them.
-                    ShortcutDependency::Move(_)
-                        if outside_piles
-                            && matches!(figure, Figure::Homer | Figure::Nightingale) =>
-                    {
-                        false
-                    }
                     // A borrowed hand matters only to its executor.
                     ShortcutDependency::HandMembership if live => {
                         owner == context.executor && self.meiji_active(owner)
                     }
                     _ => true,
                 }
+        }) {
+            return true;
+        }
+        // Suppressed karma cannot discover Would/When clauses.
+        if context.suppress_karma() {
+            return false;
+        }
+        def.karma.iter().any(|&karma| {
+            self.karma_blocks(
+                figure,
+                owner,
+                karma,
+                dependencies,
+                context,
+                outside_piles,
+                regular_ordinal,
+            )
         })
     }
 
@@ -184,12 +256,21 @@ impl Position {
         dependencies: &[ShortcutDependency],
         context: crate::Context,
         outside_piles: bool,
+        regular_ordinal: Option<u8>,
     ) -> bool {
         !self.figures()
             || Player::ALL.into_iter().all(|owner| {
                 self.top_figures(owner).all(|card| {
                     let figure = self.card(card).figure.expect("top Figure");
-                    !self.figure_blocks(figure, owner, dependencies, context, outside_piles, true)
+                    !self.figure_blocks(
+                        figure,
+                        owner,
+                        dependencies,
+                        context,
+                        outside_piles,
+                        true,
+                        regular_ordinal,
+                    )
                 })
             })
     }

@@ -4267,6 +4267,14 @@ impl Game {
         })
     }
 
+    /// The regular-action ordinal of the nearest active action when it belongs
+    /// to `owner`, matching [`Self::own_regular_action`]. Free actions and
+    /// non-action frames return `None`.
+    pub(super) fn regular_action_ordinal(&self, owner: Player) -> Option<u8> {
+        let ordinal = self.position.regular_actions_started();
+        self.own_regular_action(owner, ordinal).map(|_| ordinal)
+    }
+
     /// Timing belongs to the nearest real action, not an idle fixture counter
     /// or an enclosing regular action around a nested free action.
     fn own_regular_action(&self, owner: Player, ordinal: u8) -> Option<Action> {

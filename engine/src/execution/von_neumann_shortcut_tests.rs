@@ -221,7 +221,7 @@ fn oars_keeps_live_hazard_choices_before_age_eight_is_reached_but_reduces_inacti
         for (game, unrestricted) in [(&mut reduced, false), (&mut manual, true)] {
             start_effect(game, oars, 0, context);
             let mut events = Vec::new();
-            if state < 2 || unrestricted {
+            if state == 1 || unrestricted {
                 let menu = decision(game, &mut events);
                 assert_eq!(menu.player, B);
                 assert_eq!(menu.options.len(), 2);
@@ -233,9 +233,9 @@ fn oars_keeps_live_hazard_choices_before_age_eight_is_reached_but_reduces_inacti
                         ..
                     }
                 )));
-                // The higher transfer is genuinely selectable with either
-                // player's active source, not merely listed in a stale menu.
-                choose_card(game, &mut events, if state < 2 { high } else { low });
+                // The higher transfer is genuinely selectable when B owns the
+                // live source; A's own von Neumann does not watch B's draws.
+                choose_card(game, &mut events, if state == 1 { high } else { low });
             }
             assert_eq!(
                 settle(game, &mut events),
@@ -243,7 +243,7 @@ fn oars_keeps_live_hazard_choices_before_age_eight_is_reached_but_reduces_inacti
             );
             assert_eq!(
                 game.position.cards(Zone::Score(A)),
-                if state < 2 {
+                if state == 1 {
                     vec![high, low]
                 } else {
                     vec![low, high]

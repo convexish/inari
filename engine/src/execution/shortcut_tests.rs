@@ -488,7 +488,7 @@ fn meiji_borrowing_and_foreign_control_do_not_inherit_the_ordinary_demand_proof(
         )
         .unwrap();
     assert_eq!(targets.len(), 2);
-    assert!(!game.position.dependencies_clear(
+    assert!(!game.dependencies_clear(
         &[
             ShortcutDependency::Move(Verb::Transfer),
             ShortcutDependency::Draw,
@@ -1082,4 +1082,196 @@ fn free_subset_order_disables_proper_subset_canonicalization_only_for_enabled_se
         hcanon.position().cards(Zone::Achievements(A)),
         &[a2, a3, a4]
     );
+}
+
+#[test]
+fn oars_keeps_lowest_first_for_first_action_action_draw_and_wrong_actor_figures() {
+    for figure in [
+        Figure::Shennong,
+        Figure::FuXi,
+        Figure::Alhazen,
+        Figure::SunTzu,
+        Figure::GraceHopper,
+        Figure::SusanBlackmore,
+    ] {
+        let color = Card::from_code(figure.code()).unwrap().color;
+        for owner in Player::ALL {
+            for second_action in [false, true] {
+                let mut f = Fixture::default();
+                let red_on_a = owner == A && color == Color::Red;
+                let oars = f.oars(if red_on_a {
+                    Zone::Junk
+                } else {
+                    Zone::Board(A, Color::Red)
+                });
+                f.figure(figure, Zone::Board(owner, color));
+                for age in [7, 2, 4] {
+                    prosperity(&mut f, age, Zone::Hand(B));
+                }
+                for _ in 0..3 {
+                    f.tech(Color::Green, 1, Zone::Deck(Deck::base(1)), vec![]);
+                }
+                for _ in 0..2 {
+                    prosperity(&mut f, 1, Zone::Deck(Deck::base(1)));
+                }
+                let mut position = f.position();
+                if second_action {
+                    position.regular_actions_started = 1;
+                }
+                if red_on_a {
+                    let mut reduced = Game::seeded(position, Expansions::FIGURES, 42).unwrap();
+                    let mut manual = reduced.clone();
+                    manual.shortcuts_disabled = true;
+                    reduced.super_execute(oars, Context::new(A)).unwrap();
+                    manual.super_execute(oars, Context::new(A)).unwrap();
+                    let mut reduced_events = Vec::new();
+                    let mut manual_events = Vec::new();
+                    let (result, decisions) = finish(&mut reduced, &mut reduced_events);
+                    let (manual_result, _) = finish(&mut manual, &mut manual_events);
+                    assert_eq!(result, manual_result);
+                    assert_eq!(reduced_events, manual_events);
+                    assert_eq!(decisions, 0, "{figure:?} on {owner:?} act2={second_action}");
+                } else {
+                    let (_, _, decisions) = assert_oracle(Expansions::FIGURES, position, oars);
+                    assert_eq!(decisions, 0, "{figure:?} on {owner:?} act2={second_action}");
+                }
+            }
+        }
+    }
+    // John Ericsson watches opponent draws: blocks Oars on A's board, not B's.
+    for owner in Player::ALL {
+        let mut f = Fixture::default();
+        let oars = f.oars(if owner == A {
+            Zone::Junk
+        } else {
+            Zone::Board(A, Color::Red)
+        });
+        f.figure(Figure::JohnEricsson, Zone::Board(owner, Color::Red));
+        for age in [7, 2, 4] {
+            prosperity(&mut f, age, Zone::Hand(B));
+        }
+        for _ in 0..5 {
+            f.tech(Color::Green, 1, Zone::Deck(Deck::base(1)), vec![]);
+            f.tech(Color::Yellow, 7, Zone::Deck(Deck::base(7)), vec![]);
+        }
+        if owner == A {
+            let mut game = Game::seeded(f.position(), Expansions::FIGURES, 42).unwrap();
+            game.super_execute(oars, Context::new(A)).unwrap();
+            let mut events = Vec::new();
+            let menu = decision(&mut game, &mut events);
+            assert_eq!(menu.player, B);
+            assert_eq!(menu.options.len(), 3);
+            assert!(events.is_empty());
+        } else {
+            let (_, _, decisions) = assert_oracle(Expansions::FIGURES, f.position(), oars);
+            assert_eq!(decisions, 0);
+        }
+    }
+    // Jackie Chan watches opponent wins as well as own draws, so either board blocks Oars.
+    for owner in Player::ALL {
+        let mut f = Fixture::default();
+        let oars = f.oars(if owner == A {
+            Zone::Junk
+        } else {
+            Zone::Board(A, Color::Red)
+        });
+        f.figure(Figure::JackieChan, Zone::Board(owner, Color::Red));
+        for age in [7, 2, 4] {
+            prosperity(&mut f, age, Zone::Hand(B));
+        }
+        for _ in 0..3 {
+            f.tech(Color::Green, 1, Zone::Deck(Deck::base(1)), vec![]);
+        }
+        let mut game = Game::seeded(f.position(), Expansions::FIGURES, 42).unwrap();
+        if owner == A {
+            game.super_execute(oars, Context::new(A)).unwrap();
+        } else {
+            action(&mut game, oars);
+        }
+        let mut events = Vec::new();
+        let menu = decision(&mut game, &mut events);
+        assert_eq!(menu.player, B, "Jackie Chan on {owner:?}");
+        assert_eq!(menu.options.len(), 3, "Jackie Chan on {owner:?}");
+        assert!(events.is_empty());
+    }
+}
+
+#[test]
+fn first_action_draw_figures_block_only_owners_own_first_regular_action_draws() {
+    for figure in [Figure::Shennong, Figure::FuXi] {
+        let color = Card::from_code(figure.code()).unwrap().color;
+        let mut f = Fixture::default();
+        f.figure(figure, Zone::Board(A, color));
+        let mut position = f.position().with_expansions(Expansions::FIGURES);
+        let draw = [ShortcutDependency::Draw];
+        // No active regular action (free action / fixture): cannot fire, even
+        // when the turn counter already records regular action 1.
+        position.regular_actions_started = 1;
+        assert!(position.dependencies_clear(&draw, Context::new(A), false, None));
+        // Owner's first regular action, owner drawing: blocks.
+        assert!(!position.dependencies_clear(&draw, Context::new(A), false, Some(1)));
+        // Owner's first regular action, opponent drawing: cannot fire.
+        assert!(position.dependencies_clear(&draw, Context::new(B), false, Some(1)));
+        // Suppressed karma: cannot fire.
+        let mut suppressed = Context::new(A);
+        suppressed.set_suppress_karma(true);
+        assert!(position.dependencies_clear(&draw, suppressed, false, Some(1)));
+        // Owner's second regular action: cannot fire.
+        position.regular_actions_started = 2;
+        assert!(position.dependencies_clear(&draw, Context::new(A), false, Some(2)));
+        // Opponent's turn (even action 1): cannot fire.
+        position.turn_owner = B;
+        position.regular_actions_started = 1;
+        assert!(position.dependencies_clear(&draw, Context::new(A), false, Some(1)));
+        assert!(position.dependencies_clear(&draw, Context::new(B), false, Some(1)));
+    }
+}
+
+#[test]
+fn shared_pool_junk_guard_checks_both_sharer_and_owner_karmas() {
+    let make = |hedy: Option<Player>| {
+        let mut f = Fixture::default();
+        let archery = f.card("B001", Zone::Board(A, Color::Red));
+        // Give B at least as many Authority so B shares Archery's junk effect.
+        let support = f.tech(Color::Blue, 1, Zone::Board(B, Color::Blue), vec![]);
+        f.cards[usize::from(support.0)].symbols = four_slots([Symbol::Icon(Icon::Authority); 4]);
+        f.tech(Color::Yellow, 1, Zone::AvailableAchievements, vec![]);
+        f.tech(Color::Green, 2, Zone::AvailableAchievements, vec![]);
+        f.tech(Color::Purple, 1, Zone::Deck(Deck::base(1)), vec![]);
+        if let Some(owner) = hedy {
+            f.figure(Figure::HedyLamarr, Zone::Board(owner, Color::Green));
+        }
+        (f.position(), archery)
+    };
+    let (position, archery) = make(None);
+    let mut without = Game::new(position, Expansions::FIGURES).unwrap();
+    without
+        .take_action(
+            Action::Dogma {
+                card: archery,
+                auspice: false,
+            },
+            ActionKind::Regular,
+        )
+        .unwrap();
+    assert_eq!(finish(&mut without, &mut Vec::new()).1, 0);
+
+    // Hedy Lamarr watches only her owner's claims; either player's Hedy
+    // must disable the shared-pool shortcut.
+    for owner in Player::ALL {
+        let (position, archery) = make(Some(owner));
+        let mut with_hedy = Game::new(position, Expansions::FIGURES).unwrap();
+        with_hedy
+            .take_action(
+                Action::Dogma {
+                    card: archery,
+                    auspice: false,
+                },
+                ActionKind::Regular,
+            )
+            .unwrap();
+        let menu = decision(&mut with_hedy, &mut Vec::new());
+        assert_eq!(menu.player, B, "Hedy on {owner:?}");
+        assert_eq!(menu.options.len(), 2, "Hedy on {owner:?}");
+    }
 }

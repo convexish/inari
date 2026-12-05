@@ -71,9 +71,7 @@ impl Game {
         );
         let live_clear = pair_shortcuts_enabled
             && matches!(from, Selector::Tops(_))
-            && self
-                .position
-                .dependencies_clear(&dependencies, context, true);
+            && self.dependencies_clear(&dependencies, context, true);
         let mut options = Vec::new();
         let mut tasks = Vec::new();
         for &first in &targets {

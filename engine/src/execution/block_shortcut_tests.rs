@@ -123,12 +123,12 @@ fn touchscreen_takes_one_color_order_without_a_decision() {
 
 #[test]
 fn a_figure_watching_splays_keeps_the_order_choice() {
-    // Machiavelli's First clause watches every splay, on either board;
-    // Archimedes only changes effect values.
+    // Machiavelli watches only his owner's splays, so on B's board he does not
+    // block A's splays; Archimedes only changes effect values.
     let figures = Expansions::FIGURES;
     let (mut f, screen) = touchscreen();
     figure_on(&mut f, B, Figure::NiccoloMachiavelli);
-    assert_eq!(compare(f.position(), figures, screen), (6, 6));
+    assert_eq!(compare(f.position(), figures, screen), (1, 6));
     let (mut f, screen) = touchscreen();
     figure_on(&mut f, B, Figure::Archimedes);
     assert_eq!(compare(f.position(), figures, screen), (1, 6));
@@ -174,14 +174,22 @@ fn with_cities_the_order_is_one_only_when_city_draws_cannot_exhaust() {
 
 #[test]
 fn a_figure_watching_city_draws_keeps_the_order_choice() {
-    // Hawking on B's board watches only B's draws, but the guard is
-    // conservative.
+    // Hawking on B's board watches only B's draws, so A's splay batch stays
+    // reduced; Ericsson on B's board watches opponent A's draws and keeps the
+    // order choice.
     let both = Expansions::CITIES.union(Expansions::FIGURES);
     let (mut f, screen) = touchscreen();
     for _ in 0..9 {
         f.tech(Color::Yellow, 1, Zone::Deck(Deck::base(1)), vec![]);
     }
     figure_on(&mut f, B, Figure::StephenHawking);
+    assert_eq!(compare(f.position(), both, screen), (1, 6));
+    let (mut f, screen) = touchscreen();
+    for _ in 0..9 {
+        f.tech(Color::Yellow, 1, Zone::Deck(Deck::base(1)), vec![]);
+        f.tech(Color::Red, 7, Zone::Deck(Deck::base(7)), vec![]);
+    }
+    figure_on(&mut f, B, Figure::JohnEricsson);
     let (reduced, manual) = compare(f.position(), both, screen);
     assert_eq!(reduced, manual);
     // On A's board (atop blue) he reacts to each splay's City draw by first

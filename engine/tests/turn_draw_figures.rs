@@ -575,62 +575,76 @@ fn native_any_two_decree_permissions_are_live_and_require_two_figures() {
 
 #[test]
 fn draw_hazards_restore_oars_choices_but_leave_tools_return_reduction_intact() {
+    // Shennong and Fu Xi only fire during their owner's first regular action,
+    // so neither can fire during an ordinary Oars demand regardless of whose
+    // board they sit on. John Ericsson watches opponent draws, so he blocks
+    // Oars only on the demander's board.
     for figure in [
         Figure::Shennong,
         Figure::FuXi,
         Figure::HuangDi,
         Figure::JohnEricsson,
     ] {
-        let mut f = Fixture::default();
-        let color = Card::from_code(figure.code()).unwrap().color;
-        f.figure(figure, Zone::Board(B, color));
-        let oars = f.oars(Zone::Board(A, Color::Red));
-        let hand: Vec<_> = [4, 2]
-            .into_iter()
-            .map(|age| {
-                let card = f.tech(Color::Blue, age, Zone::Hand(B), vec![]);
-                f.cards[usize::from(card.0)].symbols[0] = Symbol::Icon(Icon::Prosperity);
-                card
-            })
-            .collect();
-        for _ in 0..2 {
-            f.tech(Color::Green, 1, Zone::Deck(Deck::base(1)), vec![]);
-        }
-        let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
-        let mut context = Context::new(B);
-        context.demander = A;
-        context.source_owner = A;
-        game.start(
-            Operation::ExecuteEffect {
-                card: oars,
-                effect: 0,
-                boxed: BoxedValues::default(),
-            },
-            context,
-        )
-        .unwrap();
-        let mut events = Vec::new();
-        if figure == Figure::HuangDi {
-            assert!(matches!(
-                finish(&mut game, &mut events),
-                Status::Complete(_)
-            ));
-            let transfers: Vec<_> = events
-                .iter()
-                .filter_map(|e| match e {
-                    Event::Moved(m) if m.verb == Some(Verb::Transfer) => Some(m.card),
-                    _ => None,
+        for owner in Player::ALL {
+            let mut f = Fixture::default();
+            let color = Card::from_code(figure.code()).unwrap().color;
+            f.figure(figure, Zone::Board(owner, color));
+            let red_on_a = owner == A && color == Color::Red;
+            let oars = f.oars(if red_on_a {
+                Zone::Junk
+            } else {
+                Zone::Board(A, Color::Red)
+            });
+            let hand: Vec<_> = [4, 2]
+                .into_iter()
+                .map(|age| {
+                    let card = f.tech(Color::Blue, age, Zone::Hand(B), vec![]);
+                    f.cards[usize::from(card.0)].symbols[0] = Symbol::Icon(Icon::Prosperity);
+                    card
                 })
                 .collect();
-            assert_eq!(transfers, [hand[1], hand[0]]);
-        } else {
-            let menu = decision(&mut game, &mut events);
-            assert_eq!(menu.player, B);
-            assert_eq!(menu.options.len(), 2);
-            assert!(events.is_empty());
+            for _ in 0..2 {
+                f.tech(Color::Green, 1, Zone::Deck(Deck::base(1)), vec![]);
+                f.tech(Color::Yellow, 7, Zone::Deck(Deck::base(7)), vec![]);
+            }
+            let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+            if red_on_a {
+                game.super_execute(oars, Context::new(A)).unwrap();
+            } else {
+                game.take_action(
+                    Action::Dogma {
+                        card: oars,
+                        auspice: false,
+                    },
+                    ActionKind::Regular,
+                )
+                .unwrap();
+            }
+            let mut events = Vec::new();
+            let blocks = figure == Figure::JohnEricsson && owner == A;
+            if blocks {
+                let menu = decision(&mut game, &mut events);
+                assert_eq!(menu.player, B, "{figure:?} on {owner:?}");
+                assert_eq!(menu.options.len(), 2, "{figure:?} on {owner:?}");
+                assert!(events.is_empty());
+            } else {
+                assert!(matches!(
+                    finish(&mut game, &mut events),
+                    Status::Complete(_)
+                ));
+                let transfers: Vec<_> = events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::Moved(m) if m.verb == Some(Verb::Transfer) => Some(m.card),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(transfers, [hand[1], hand[0]], "{figure:?} on {owner:?}");
+            }
         }
 
         let mut f = Fixture::default();
+        let color = Card::from_code(figure.code()).unwrap().color;
         f.figure(figure, Zone::Board(B, color));
         let tools = f.tools_first(Zone::Board(A, Color::Blue));
         for age in [3, 1, 2] {

@@ -533,3 +533,96 @@ fn mona_lisa_offers_the_literal_final_count_when_a_figure_can_change_the_hand() 
     assert!(literal);
     assert_eq!(game.position().cards(SCORE_A).len(), 5);
 }
+
+#[test]
+fn promoted_mona_lisa_during_first_regular_meld_keeps_drawn_count_menu_with_fu_xi() {
+    let modes = Expansions::ARTIFACTS
+        .union(Expansions::ECHOES)
+        .union(Expansions::FIGURES);
+
+    // Promoting Mona Lisa during the first regular Meld runs a free Dogma
+    // action while `regular_actions_started` is still 1. Fu Xi cannot fire
+    // during a free action, so Mona Lisa keeps its 7-option drawn-count menu.
+    let mut f = Fixture::default();
+    f.top_figure(Figure::FuXi, A);
+    let melded = f.plain(Color::Blue, 4, HAND_A, &[]);
+    let lisa = f.card("A039", Zone::Forecast(A));
+    for _ in 0..5 {
+        f.plain(Color::Red, 4, base_deck(4), &[]);
+        f.plain(Color::Yellow, 2, base_deck(2), &[]);
+    }
+    let mut game = f.game(modes);
+    game.take_action(Action::Meld { card: melded }, ActionKind::Regular)
+        .unwrap();
+    let mut offered = Vec::new();
+    let (status, events) = play(&mut game, |decision| {
+        if let Some(index) = pick_red(decision) {
+            return Some(index);
+        }
+        if decision.options.contains(&Alternative::Value(6))
+            || decision.options.contains(&Alternative::Count(0))
+        {
+            offered = decision.options.clone();
+            return pick_value(decision, 5).or_else(|| pick_count(decision, 5));
+        }
+        Some(0)
+    });
+    assert_eq!(status, Status::Complete(ReturnValue::Unit));
+    assert_eq!(game.position().regular_actions_started(), 1);
+    assert_eq!(game.position().top(A, Color::Yellow), Some(lisa));
+    assert_eq!(offered, (0..=6).map(Alternative::Value).collect::<Vec<_>>());
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::Moved(m) if m.inside_karma))
+    );
+    assert_eq!(game.position().cards(base_deck(2)).len(), 5);
+    assert_eq!(game.position().cards(SCORE_A).len(), 5);
+
+    // Contrast: an actual first regular Dogma of Mona Lisa DOES trigger Fu Xi,
+    // so Mona Lisa switches to the literal final-count menu.
+    let mut f = Fixture::default();
+    f.top_figure(Figure::FuXi, A);
+    let lisa = f.card("A039", board(A, Color::Yellow));
+    for _ in 0..5 {
+        f.plain(Color::Red, 4, base_deck(4), &[]);
+        f.plain(Color::Yellow, 2, base_deck(2), &[]);
+    }
+    let reds = f
+        .cards
+        .iter()
+        .filter(|card| card.color == Color::Red)
+        .count();
+    let mut game = f.game(modes);
+    dogma(&mut game, lisa);
+    let mut offered = Vec::new();
+    let (status, events) = play(&mut game, |decision| {
+        if let Some(index) = pick_red(decision) {
+            return Some(index);
+        }
+        if decision.options.contains(&Alternative::Value(6))
+            || decision.options.contains(&Alternative::Count(0))
+        {
+            offered = decision.options.clone();
+            return pick_count(decision, 5).or_else(|| pick_value(decision, 5));
+        }
+        Some(0)
+    });
+    assert_eq!(status, Status::Complete(ReturnValue::Unit));
+    assert_eq!(
+        offered,
+        (0..=reds as u16 + 1)
+            .map(Alternative::Count)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |e| matches!(e, Event::Moved(m) if m.inside_karma && m.verb == Some(Verb::Score))
+            )
+            .count(),
+        5
+    );
+    assert!(game.position().cards(base_deck(2)).is_empty());
+}
