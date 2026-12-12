@@ -1,6 +1,6 @@
 //! The table: procedurally drawn enamel cards, player summaries of zone
 //! counts, an icon comparison and a natural-order game log.
-//! Everything is drawn in a fixed 1840x960 space; no card art is loaded.
+//! The layout adapts to the window before applying camera zoom.
 //! Colours come from the current theme (see theme.rs).
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -37,36 +37,15 @@ fn pal() -> &'static Palette {
     THEME.get().palette()
 }
 
-// Table geometry, in the 210x150 card units of the prototype.
+mod layout;
+use layout::{HandGrid, Layout};
+
 const MAIN_X: f32 = 10.;
-const MAIN_W: f32 = 1416.;
-const SIDE_X: f32 = 1438.;
-const SIDE_W: f32 = 392.;
-/// Card design units; faces scale to any size from these.
 const CARD_W: f32 = 210.;
 const CARD_H: f32 = 150.;
-/// Board cards nearly fill their row: taller with five columns, and as wide
-/// as six columns allow with the artifact on display.
-const BOARD_H5: f32 = 163.;
-const BOARD_H6: f32 = 158.;
-/// The top row keeps a clear gap below the 40-unit title bar.
 const OPP_Y: f32 = 52.;
-const MID_Y: f32 = 243.;
-const MID_H: f32 = 100.;
-const OWN_Y: f32 = 349.;
-/// Below a board card: room for splay peeks, then the buried-card strip.
 const STRIP_GAP: f32 = 10.;
-const HAND_Y: f32 = 548.;
-const HAND_W: f32 = 166.;
-const HAND_H: f32 = 118.;
 const HAND_GAP: f32 = 4.;
-/// Hand rows visible at once; larger hands scroll.
-const HAND_ROWS: usize = 2;
-const CHOICE_Y: f32 = 794.;
-const CHOICE_H: f32 = 158.;
-const ICONS_H: f32 = 132.;
-const TABS_Y: f32 = OPP_Y + ICONS_H + 8.;
-const LOG_Y: f32 = TABS_Y + 34.;
 
 thread_local! {
     /// Physical pixels per layout unit: sprites are rasterized at this density.
@@ -220,22 +199,22 @@ fn panel(r: Rect) {
     draw_rectangle_lines(r.x + 3., r.y + 3., r.w - 6., r.h - 6., 0.8, pal().wire);
 }
 /// The theme's table: its colour, a repeating pattern and an optional wash.
-fn table_background(art: &Art) {
+fn table_background(art: &Art, size: Vec2) {
     let p = pal();
-    draw_rectangle(0., 0., W, H, p.table);
+    draw_rectangle(0., 0., size.x, size.y, p.table);
     let (tw, th) = sprites::pattern_tile_size(p.ground.pattern);
     let key = Key::Pattern(phys(tw), phys(th));
     let mut y = 0.;
-    while y < H {
+    while y < size.y {
         let mut x = 0.;
-        while x < W {
+        while x < size.x {
             art.sprite(key, Rect::new(x, y, tw, th));
             x += tw;
         }
         y += th;
     }
     if p.ground.wash.is_some() {
-        art.sprite(Key::Wash, Rect::new(0., 0., W, H));
+        art.sprite(Key::Wash, Rect::new(0., 0., size.x, size.y));
     }
 }
 /// Small capitals label in the muted gold of the prototype.
@@ -464,14 +443,18 @@ const FX_BOX: Rect = Rect {
 };
 
 impl Art {
+    fn clear_cache(&mut self) {
+        self.sprites.get_mut().clear();
+        self.layouts.get_mut().clear();
+        self.titles.get_mut().clear();
+    }
+
     /// Drop obsolete textures before drawing the next frame. Keeping only the
     /// current density also invalidates layouts measured with the old fonts;
     /// a new theme repaints every sprite.
     fn begin_frame(&mut self, density: f32, martian_internet_printed: bool) {
         if self.density != density {
-            self.sprites.get_mut().clear();
-            self.layouts.get_mut().clear();
-            self.titles.get_mut().clear();
+            self.clear_cache();
             self.density = density;
         }
         if self.martian_internet_printed != martian_internet_printed {
@@ -806,7 +789,7 @@ struct View {
     /// A clicked card with several options: the choice bar shows only those.
     card_options: Option<FaceId>,
     /// Card opened full size by a right click; the next click closes it.
-    pinned: Option<FaceId>,
+    pinned: Option<PinnedCard>,
     clicked_achievement: Option<(u8, Set)>,
     /// Stays open while the pointer moves from a Safe stat into its card backs.
     safe: Option<(usize, Rect)>,
@@ -836,6 +819,7 @@ struct View {
     copy_error: Option<String>,
     choices_page: usize,
     tab: usize,
+    expanded: bool,
     /// None follows the newest log entry.
     log_scroll: Option<f32>,
     /// While the log's scrollbar is dragged: where on the thumb it was grabbed.
@@ -995,7 +979,7 @@ fn draw_piece(
                 }
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, pal().glow);
                 if input.right_click || (input.touch && input.click) {
-                    view.pinned = Some(*id);
+                    view.pinned = Some(PinnedCard::new(*id, input.touch));
                 }
             }
         }
@@ -1068,8 +1052,10 @@ Special achievements (or claim via the named card):\n\
   Wealth: 8 bonuses / Palampore. Heritage: 8 visible images in one color / Loom.\n\
   History: 4 visible echo effects in one color / Photography.\n";
 
-const LOG_SIZE: f32 = 14.;
-const LOG_ROW: f32 = 20.;
+/// Larger type in the expanded log and the full-width portrait panel.
+fn log_size(width: f32) -> f32 {
+    (width / 40.).clamp(14., 24.)
+}
 
 enum Row {
     Header(String, bool),
@@ -1083,6 +1069,7 @@ struct LogCache {
 }
 
 fn build_log(game: &Game, width: f32) -> LogCache {
+    let size = log_size(width);
     let mut rows = Vec::new();
     let mut y = 4.;
     for entry in &game.view.log {
@@ -1090,7 +1077,7 @@ fn build_log(game: &Game, width: f32) -> LogCache {
             Entry::Header(text, current) => {
                 y += 6.;
                 rows.push((y, Row::Header(text.clone(), *current)));
-                y += 26.;
+                y += size + 12.;
             }
             Entry::Gap => y += 6.,
             Entry::Line(level, segs, count) => {
@@ -1102,14 +1089,14 @@ fn build_log(game: &Game, width: f32) -> LogCache {
                 for (i, row) in flow(
                     pieces(&segs, game.human, game.two_player),
                     width - indent - 12.,
-                    LOG_SIZE,
+                    size,
                 )
                 .into_iter()
                 .enumerate()
                 {
                     let x = indent + if i > 0 { 12. } else { 0. };
                     rows.push((y, Row::Items(x, row)));
-                    y += LOG_ROW;
+                    y += size + 6.;
                 }
             }
         }
@@ -1172,20 +1159,21 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             gfx::claim_touch_drag();
         }
     }
+    let size = log_size(r.w);
     let offset = view.log_scroll.unwrap_or(max).min(max);
     for (y, row) in &log.rows {
         let top = r.y + y - offset;
         let h = if matches!(row, Row::Header(..)) {
-            22.
+            size + 8.
         } else {
-            LOG_ROW
+            size + 6.
         };
         if top < r.y + 2. || top + h > r.bottom() - 2. {
             continue;
         }
         match row {
             Row::Header(text, current) => {
-                let band = Rect::new(r.x + 6., top, r.w - 12., 22.);
+                let band = Rect::new(r.x + 6., top, r.w - 12., h);
                 // A wash fading to the right, stronger for the current turn.
                 let wash = pal().log_wash;
                 let strength = wash.a * if *current { 1. } else { 0.52 };
@@ -1201,8 +1189,8 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
                 gfx::selectable_text(
                     text,
                     band.x + 9.,
-                    band.y + 16.,
-                    13.,
+                    band.y + size + 2.,
+                    size - 1.,
                     if *current {
                         pal().log_head_now
                     } else {
@@ -1213,15 +1201,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             }
             Row::Items(x, items) => {
                 for (px, piece) in items {
-                    draw_piece(
-                        piece,
-                        vec2(r.x + x + px, top),
-                        LOG_SIZE,
-                        true,
-                        input,
-                        art,
-                        view,
-                    );
+                    draw_piece(piece, vec2(r.x + x + px, top), size, true, input, art, view);
                 }
             }
         }
@@ -1252,9 +1232,9 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Click one to choose it, or click a button in the choice panel below your hand (keys 1-9 work too).\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log).\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack: the splay direction, the icons, bonuses and echo effects that buried cards add, and the stack size. Click the size to see every card in the stack. With Artifacts, the sixth column is the artifact on display.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Click one to choose it, or click a button in the choice panel below your hand (keys 1-9 work too).\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack: the splay direction, the icons, bonuses and echo effects that buried cards add, and the stack size. Click the size to see every card in the stack. With Artifacts, the sixth column is the artifact on display.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
-    let size = 15.;
+    let size = log_size(r.w) + 1.;
     let all = lines(&text, r.w - 28., size);
     let row = size * 1.35;
     let visible = ((r.h - 24.) / row).floor() as usize;
@@ -1503,10 +1483,10 @@ fn zone_tip(zone: Zone, game: &Game, player: usize) -> String {
     }
 }
 
-fn safe_popup_rect(anchor: Rect, count: usize) -> Rect {
+fn safe_popup_rect(anchor: Rect, count: usize, width_limit: f32) -> Rect {
     let width = (count.max(1) as f32 * 118. + 24.).max(330.);
     Rect::new(
-        anchor.x.clamp(8., W - width - 8.),
+        anchor.x.clamp(8., (width_limit - width - 8.).max(8.)),
         anchor.bottom(),
         width,
         152.,
@@ -1581,12 +1561,19 @@ fn back_chip(set: Set, age: u8, r: Rect, selectable: bool) {
     );
 }
 
-fn safe_popup(game: &mut Game, input: &Input, art: &Art, view: &mut View, was_pinned: bool) {
+fn safe_popup(
+    game: &mut Game,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    was_pinned: bool,
+    width: f32,
+) {
     let Some((player, anchor)) = view.safe else {
         return;
     };
     let cards = game.view.players[player].safe.clone();
-    let r = safe_popup_rect(anchor, cards.len());
+    let r = safe_popup_rect(anchor, cards.len(), width);
     if view.safe_pinned {
         if was_pinned && input.click && !r.contains(input.mouse) {
             view.safe = None;
@@ -1827,7 +1814,7 @@ fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, le
     }
     art.draw(id, r);
     if hover && (input.right_click || (input.touch && !legal && input.click)) {
-        view.pinned = Some(id);
+        view.pinned = Some(PinnedCard::new(id, input.touch));
     }
     if hover && legal {
         draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1., 1., 1., 0.12));
@@ -2016,22 +2003,18 @@ fn buried_strip(art: &Art, st: &StackView, card: Rect, input: &Input, view: &mut
     hover && input.click
 }
 
-/// Board columns: the five colors, plus the artifact on display.
-fn board_rect(artifacts: bool, column: usize, y: f32) -> Rect {
-    let (columns, h) = if artifacts {
-        (6., BOARD_H6)
-    } else {
-        (5., BOARD_H5)
-    };
-    let w = h * CARD_W / CARD_H;
-    let step = (MAIN_W - w) / (columns - 1.);
-    Rect::new(MAIN_X + column as f32 * step, y, w, h)
-}
-
-fn board(game: &Game, player: usize, y: f32, input: &Input, art: &Art, view: &mut View) {
+fn board(
+    game: &Game,
+    player: usize,
+    y: f32,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    layout: &Layout,
+) {
     let p = &game.view.players[player];
     for (i, color) in COLORS.into_iter().enumerate() {
-        let r = board_rect(game.view.artifacts, i, y);
+        let r = layout.board_rect(game.view.artifacts, i, y);
         let st = &p.stacks[i];
         if let Some(top) = st.top() {
             peeks(st, r, color);
@@ -2049,7 +2032,14 @@ fn board(game: &Game, player: usize, y: f32, input: &Input, art: &Art, view: &mu
         }
     }
     if game.view.artifacts {
-        display_slot(game, player, board_rect(true, 5, y), input, art, view);
+        display_slot(
+            game,
+            player,
+            layout.board_rect(true, 5, y),
+            input,
+            art,
+            view,
+        );
     }
 }
 
@@ -2554,13 +2544,13 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     }
 }
 
-fn middle(game: &Game, input: &Input, art: &Art, view: &mut View) {
+fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
     let box_w = 320.;
     let rival = 1 - game.human;
     player_box(
         game,
         game.human,
-        Rect::new(MAIN_X, MID_Y, box_w, MID_H),
+        Rect::new(MAIN_X, r.y, box_w, r.h),
         input,
         art,
         view,
@@ -2568,14 +2558,14 @@ fn middle(game: &Game, input: &Input, art: &Art, view: &mut View) {
     player_box(
         game,
         rival,
-        Rect::new(MAIN_X + MAIN_W - box_w, MID_Y, box_w, MID_H),
+        Rect::new(MAIN_X + r.w - box_w, r.y, box_w, r.h),
         input,
         art,
         view,
     );
     supply(
         game,
-        Rect::new(MAIN_X + box_w + 8., MID_Y, MAIN_W - 2. * box_w - 16., MID_H),
+        Rect::new(MAIN_X + box_w + 8., r.y, r.w - 2. * box_w - 16., r.h),
         input,
         art,
         view,
@@ -2598,19 +2588,17 @@ fn pile_cards(game: &Game, player: usize, pile: Pile) -> Vec<FaceId> {
     }
 }
 
-fn hand_per_row() -> usize {
-    ((MAIN_W + HAND_GAP) / (HAND_W + HAND_GAP)).floor() as usize
-}
-
-/// Two full-size rows of hand cards, scrolled a row at a time. The score
-/// pile and forecast open from the player summaries.
-fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
+/// Scroll a row at a time, keeping the whole hand area available for dragging.
+fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid: HandGrid) {
     let player = private_owner(game);
-    let area = Rect::new(MAIN_X, HAND_Y, MAIN_W, CHOICE_Y - 6. - HAND_Y);
-    let cards = pile_cards(game, player, Pile::Hand);
-    let per_row = hand_per_row();
+    let cards = &game.view.players[player].hand;
+    let HandGrid {
+        rows: visible,
+        columns: per_row,
+        card,
+    } = grid;
     let rows = cards.len().div_ceil(per_row);
-    let max_scroll = rows.saturating_sub(HAND_ROWS);
+    let max_scroll = rows.saturating_sub(visible);
     if area.contains(input.mouse) && input.scroll != 0. {
         view.hand_scroll = if input.scroll > 0. {
             view.hand_scroll.saturating_sub(1)
@@ -2619,15 +2607,11 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
         };
     }
     view.hand_scroll = view.hand_scroll.min(max_scroll);
-    let top = area.y;
+    let height = visible as f32 * (card.y + HAND_GAP) - HAND_GAP;
+    let top = area.y + (area.h - height) / 2.;
     // The scrollbar: drag the thumb, or click the track to jump there.
-    let track = Rect::new(
-        area.right() - 16.,
-        top,
-        16.,
-        HAND_ROWS as f32 * (HAND_H + HAND_GAP) - HAND_GAP,
-    );
-    let thumb = track.h * HAND_ROWS as f32 / rows.max(1) as f32;
+    let track = Rect::new(area.right() - 16., top, 16., height);
+    let thumb = track.h * visible as f32 / rows.max(1) as f32;
     let travel = track.h - thumb;
     let thumb_y = |scroll: usize| track.y + travel * scroll as f32 / max_scroll.max(1) as f32;
     if max_scroll > 0 && input.press && track.contains(input.mouse) {
@@ -2673,7 +2657,7 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
         view.hand_touch_drag = 0.;
     }
     if cards.is_empty() {
-        let slot = Rect::new(area.x, top, HAND_W, HAND_H);
+        let slot = Rect::new(area.x, top, card.x, card.y);
         draw_rectangle_lines(slot.x, slot.y, slot.w, slot.h, 1.5, pal().line);
         centered_title(
             "Empty hand",
@@ -2685,17 +2669,12 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
         return;
     }
     let first = view.hand_scroll * per_row;
-    for (k, &id) in cards
-        .iter()
-        .skip(first)
-        .take(HAND_ROWS * per_row)
-        .enumerate()
-    {
+    for (k, &id) in cards.iter().skip(first).take(visible * per_row).enumerate() {
         let r = Rect::new(
-            area.x + (k % per_row) as f32 * (HAND_W + HAND_GAP),
-            top + (k / per_row) as f32 * (HAND_H + HAND_GAP),
-            HAND_W,
-            HAND_H,
+            area.x + (k % per_row) as f32 * (card.x + HAND_GAP),
+            top + (k / per_row) as f32 * (card.y + HAND_GAP),
+            card.x,
+            card.y,
         );
         table_card(input, art, view, id, r, legal_card(game, id));
     }
@@ -2716,7 +2695,7 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View) {
         notes.push(format!(
             "Rows {}–{} of {rows}",
             view.hand_scroll + 1,
-            view.hand_scroll + HAND_ROWS
+            view.hand_scroll + visible
         ));
     }
     let mut x = area.right() - 14.;
@@ -2762,8 +2741,7 @@ fn all_options_rect(panel: Rect) -> Rect {
     Rect::new(panel.right() - 290., panel.y + 3., 128., 30.)
 }
 
-fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
-    let r = Rect::new(MAIN_X, CHOICE_Y, MAIN_W, CHOICE_H);
+fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
     panel(r);
     let band = Rect::new(r.x + 4., r.y + 4., r.w - 8., CHOICE_HEADER_H - 3.);
     draw_rectangle(band.x, band.y, band.w, band.h, pal().strip);
@@ -2819,7 +2797,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
         label(
             "The game is saved. Open Setup (Esc) to start a new one; the table stays available to inspect.",
             r.x + 18.,
-            band.bottom() + 124.,
+            band.bottom() + 111.,
             15.,
             pal().muted,
         );
@@ -3063,8 +3041,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View) {
 /// Icon comparison: one column per icon, the leader's count highlighted.
 /// Side-by-side comparison: achievements and score, then the seven icons,
 /// each column's leader highlighted.
-fn player_table(game: &Game, input: &Input, art: &Art, view: &mut View) {
-    let r = Rect::new(SIDE_X, OPP_Y, SIDE_W, ICONS_H);
+fn player_table(game: &Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
     panel(r);
     let players = [game.human, 1 - game.human];
     let stats = players.map(|p| stats(game, p));
@@ -3193,10 +3170,52 @@ fn player_table(game: &Game, input: &Input, art: &Art, view: &mut View) {
     }
 }
 
-fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
-    player_table(game, input, art, view);
+fn side(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
+    let blocked = Input::blocked();
+    player_table(
+        game,
+        if view.expanded { &blocked } else { input },
+        art,
+        view,
+        layout.comparison,
+    );
+    let expanded = view.expanded;
+    let (tabs, r) = if expanded {
+        let size = layout.size;
+        draw_rectangle(0., 0., size.x, size.y, pal().scrim);
+        let tabs = Rect::new((size.x - 720.) / 2., OPP_Y, 720., 28.);
+        rrect(
+            Rect::new(tabs.x - 6., tabs.y - 6., tabs.w + 12., size.y - tabs.y),
+            8.,
+            pal().bar,
+        );
+        (
+            tabs,
+            Rect::new(
+                tabs.x,
+                tabs.bottom() + 6.,
+                tabs.w,
+                size.y - tabs.bottom() - 18.,
+            ),
+        )
+    } else {
+        (layout.tabs, layout.log)
+    };
+    if expanded || (r.h < 360. && tabs.w >= 380.) {
+        let button = Rect::new(tabs.x + 208., tabs.y, 76., tabs.h);
+        if input.button(
+            if expanded { "Close" } else { "Expand" },
+            button,
+            true,
+            Style::Secondary,
+        ) || (expanded && input.click && !tabs.contains(input.mouse) && !r.contains(input.mouse))
+        {
+            view.expanded = !expanded;
+            view.log_drag = None;
+        }
+    }
     for (i, tab) in ["Game log", "Help"].into_iter().enumerate() {
-        let r = Rect::new(SIDE_X + i as f32 * 104., TABS_Y, 100., 28.);
+        let r = Rect::new(tabs.x + i as f32 * 104., tabs.y, 100., 28.);
         let current = view.tab == i;
         if input.button(tab, r, !current, Style::Secondary) {
             view.tab = i;
@@ -3233,7 +3252,7 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
         if copied || copying {
             gfx::time();
         }
-        let copy_rect = Rect::new(SIDE_X + SIDE_W - 100., TABS_Y, 100., 28.);
+        let copy_rect = Rect::new(tabs.right() - 100., tabs.y, 100., 28.);
         if input.button(
             if copying {
                 "Copying..."
@@ -3278,7 +3297,6 @@ fn side(game: &Game, input: &Input, art: &Art, view: &mut View) {
             view.tooltip = Some(format!("Could not copy log: {error}"));
         }
     }
-    let r = Rect::new(SIDE_X, LOG_Y, SIDE_W, 952. - LOG_Y);
     if view.tab == 0 {
         log_panel(game, r, input, art, view);
     } else {
@@ -3296,15 +3314,8 @@ enum Tile {
     Decree(String, CardColor),
 }
 
-/// Popups fill the table above the choice panel, which stays usable.
-const POPUP_AREA: Rect = Rect {
-    x: 8.,
-    y: 46.,
-    w: W - 16.,
-    h: CHOICE_Y - 52.,
-};
-
-fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View) {
+fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
+    let area = layout.popup;
     let Some(popup) = view.popup else {
         return;
     };
@@ -3467,7 +3478,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View) {
     }
     let n = tiles.len().max(1);
     let caption_h = if captions.is_empty() { 12. } else { 34. };
-    let (room_w, room_h) = (POPUP_AREA.w - 48., POPUP_AREA.h - 80.);
+    let (room_w, room_h) = (area.w - 48., area.h - 80.);
     // The column count that gives the largest cards.
     let (per_row, cw) = (1..=n)
         .map(|per_row| {
@@ -3488,11 +3499,11 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View) {
     let ph = 60. + rows as f32 * (ch + caption_h) + 10.;
     // Centred over the table, then wherever its title bar was dragged; the
     // title bar always stays on the table so it can be dragged back.
-    let x = POPUP_AREA.x + (POPUP_AREA.w - pw) / 2. + view.popup_offset.x;
-    let y = POPUP_AREA.y + (POPUP_AREA.h - ph) / 2. + view.popup_offset.y;
+    let x = area.x + (area.w - pw) / 2. + view.popup_offset.x;
+    let y = area.y + (area.h - ph) / 2. + view.popup_offset.y;
     let r = Rect::new(
-        x.clamp(120. - pw, W - 120.),
-        y.clamp(POPUP_AREA.y, H - 40.),
+        x.clamp(120. - pw, layout.size.x - 120.),
+        y.clamp(area.y, layout.size.y - 40.),
         pw,
         ph,
     );
@@ -3580,7 +3591,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View) {
             label(caption, cr.x + 2., cr.bottom() + 18., 13., pal().muted);
         }
     }
-    let choice_panel = Rect::new(MAIN_X, CHOICE_Y, MAIN_W, CHOICE_H);
+    let choice_panel = layout.choices;
     if input.click
         && (close_hover || (!r.contains(input.mouse) && !choice_panel.contains(input.mouse)))
     {
@@ -3620,18 +3631,18 @@ fn auto_popup(game: &Game, view: &mut View) {
     }
 }
 
-fn zoom_overlay(art: &Art, view: &View, input: &Input) {
+fn zoom_overlay(art: &Art, view: &View, input: &Input, size: Vec2) {
     let Some(id) = view.zoom else {
         return;
     };
     let (w, h) = (525., 375.);
-    let x = if input.mouse.x < W / 2. {
+    let x = if input.mouse.x < size.x / 2. {
         input.mouse.x + 30.
     } else {
         input.mouse.x - 30. - w
     }
-    .clamp(8., W - w - 8.);
-    let y = (input.mouse.y - h / 2.).clamp(8., H - h - 8.);
+    .clamp(8., size.x - w - 8.);
+    let y = (input.mouse.y - h / 2.).clamp(8., size.y - h - 8.);
     rrect(Rect::new(x + 5., y + 8., w, h), 17., pal().card_shadow);
     art.draw_full(id, Rect::new(x, y, w, h));
 }
@@ -3648,11 +3659,7 @@ fn draw_tooltip_box(art: &Art, text: &str, bonuses: &[u8], anchor: Vec2, vis: Re
         .fold(bonuses.len() as f32 * 24. * inv, f32::max)
         + 20. * inv;
     let h = rows.len() as f32 * line_h + 12. * inv + bonus_row;
-    let bounds = if zoom > 1.01 {
-        vis
-    } else {
-        Rect::new(0., 0., W, H)
-    };
+    let bounds = vis;
     let pad = 6. * inv;
     let x = (anchor.x + 16. * inv).clamp(
         bounds.x + pad,
@@ -3716,10 +3723,10 @@ fn brand(x: f32, y: f32, size: f32) {
     }
 }
 
-fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
+fn top_bar(game: &mut Game, input: &Input, menu: &mut bool, width: f32) -> bool {
     let p = pal();
-    draw_rectangle(0., 0., W, 40., p.bar);
-    draw_rectangle(0., 39.5, W, p.bar_rule, p.bar_line);
+    draw_rectangle(0., 0., width, 40., p.bar);
+    draw_rectangle(0., 39.5, width, p.bar_rule, p.bar_line);
     let v = &game.view;
     let status = if v.over.is_some() {
         "Game over".to_string()
@@ -3762,7 +3769,14 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
         )
     };
     let w = measure(&engine, 13., false);
-    let ex = W - if game.two_player { 704. } else { 330. } - w;
+    let buttons = if game.two_player {
+        704.
+    } else if v.subgame > 0 {
+        490.
+    } else {
+        330.
+    };
+    let ex = width - buttons - w;
     label(
         &engine,
         ex,
@@ -3785,7 +3799,7 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
     if game.two_player {
         if input.button(
             "Switch seats",
-            Rect::new(W - 690., 5., 144., 30.),
+            Rect::new(width - 690., 5., 144., 30.),
             true,
             Style::Bar,
         ) {
@@ -3797,7 +3811,7 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
             } else {
                 "Autoswitch: off"
             },
-            Rect::new(W - 536., 5., 210., 30.),
+            Rect::new(width - 536., 5., 210., 30.),
             true,
             Style::Bar,
         ) {
@@ -3813,7 +3827,7 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
                 } else {
                     "Parent  (P)"
                 },
-                Rect::new(W - 476., 5., 150., 30.),
+                Rect::new(width - 476., 5., 150., 30.),
                 true,
                 Style::Bar,
             ))
@@ -3823,13 +3837,13 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
     }
     let undo = input.button(
         "Undo  (Ctrl+Z)",
-        Rect::new(W - 316., 5., 150., 30.),
+        Rect::new(width - 316., 5., 150., 30.),
         game.can_undo(),
         Style::Bar,
     ) || (input.keys && ctrl && gfx::key_pressed(KeyCode::Z) && game.can_undo());
     if input.button(
         "Setup  (Esc)",
-        Rect::new(W - 156., 5., 140., 30.),
+        Rect::new(width - 156., 5., 140., 30.),
         true,
         Style::Bar,
     ) {
@@ -3841,17 +3855,23 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool) -> bool {
     undo
 }
 
+#[derive(Clone, Copy)]
+struct TableViewport {
+    layout: Layout,
+    vis: Rect,
+    zoom: f32,
+}
+
 fn table(
     game: &mut Game,
     real: &Input,
     art: &Art,
     view: &mut View,
     menu: &mut bool,
-    vis: Rect,
-    zoom: f32,
+    viewport: TableViewport,
 ) {
     let viewer = game.human;
-    draw_table(game, real, art, view, menu, vis, zoom);
+    draw_table(game, real, art, view, menu, viewport);
     if game.human != viewer {
         // Discard private hover/zoom state and redraw the entire frame before
         // presenting a new seat. No second action can fire during that redraw.
@@ -3859,7 +3879,7 @@ fn table(
             tab: view.tab,
             ..View::default()
         };
-        draw_table(game, &Input::blocked(), art, view, menu, vis, zoom);
+        draw_table(game, &Input::blocked(), art, view, menu, viewport);
     }
 }
 
@@ -3869,17 +3889,23 @@ fn draw_table(
     art: &Art,
     view: &mut View,
     menu: &mut bool,
-    vis: Rect,
-    zoom: f32,
+    viewport: TableViewport,
 ) {
     view.zoom = None;
     view.tooltip = None;
     view.tooltip_bonuses.clear();
+    let TableViewport {
+        mut layout,
+        vis,
+        zoom,
+    } = viewport;
+    let grid = layout.fit_hand(game.view.players[private_owner(game)].hand.len());
+    let layout = &layout;
     auto_popup(game, view);
     let blocked = Input::blocked();
     // A card opened full size takes the next click, which only closes it.
     let pinned = view.pinned.is_some();
-    if pinned && (real.click || real.right_click) {
+    if pinned && (real.click || (!real.touch && real.right_click)) {
         view.pinned = None;
     }
     // A touch tooltip takes the next tap/long-press to dismiss cleanly.
@@ -3897,7 +3923,8 @@ fn draw_table(
     let safe_hover = view.safe.is_some_and(|(player, anchor)| {
         view.safe_pinned
             || anchor.contains(real.mouse)
-            || safe_popup_rect(anchor, game.view.players[player].safe.len()).contains(real.mouse)
+            || safe_popup_rect(anchor, game.view.players[player].safe.len(), layout.size.x)
+                .contains(real.mouse)
     });
     // A popup covers the table but leaves the choice panel and top bar live,
     // except where it has been dragged over them. Its rect is last frame's:
@@ -3908,7 +3935,8 @@ fn draw_table(
         keys: real.keys,
         ..Input::blocked()
     };
-    let live = if safe_hover {
+    let expanded = view.expanded;
+    let live = if safe_hover || expanded {
         &blocked
     } else if over_popup {
         &under_popup
@@ -3916,16 +3944,16 @@ fn draw_table(
         real
     };
     let input = if popup { &blocked } else { live };
-    table_background(art);
+    table_background(art, layout.size);
     let rival = 1 - game.human;
-    board(game, rival, OPP_Y, input, art, view);
-    middle(game, input, art, view);
-    board(game, game.human, OWN_Y, input, art, view);
-    hand(game, input, art, view);
+    board(game, rival, OPP_Y, input, art, view, layout);
+    middle(game, input, art, view, layout.middle);
+    board(game, game.human, layout.own_y, input, art, view, layout);
+    hand(game, input, art, view, layout.hand, grid);
     view.highlight = None;
-    choices(game, live, art, view);
-    side(game, input, art, view);
-    if top_bar(game, live, menu) {
+    choices(game, live, art, view, layout.choices);
+    side(game, if expanded { real } else { input }, art, view, layout);
+    if top_bar(game, live, menu, layout.size.x) {
         let log = view.log.take();
         *view = View {
             log,
@@ -3933,10 +3961,10 @@ fn draw_table(
             ..View::default()
         };
     }
-    if popup {
-        popup_window(game, real, art, view);
-    } else {
-        safe_popup(game, real, art, view, safe_was_pinned);
+    if popup && !expanded {
+        popup_window(game, real, art, view, layout);
+    } else if !expanded {
+        safe_popup(game, real, art, view, safe_was_pinned, layout.size.x);
     }
     if let Some((age, set)) = view.clicked_achievement.take() {
         game.achieve_standard(age, set);
@@ -3957,52 +3985,102 @@ fn draw_table(
         view.touch_tooltip = Some((text, view.tooltip_bonuses.clone(), real.mouse));
     }
     if view.zoom.is_some() {
-        zoom_overlay(art, view, real);
+        zoom_overlay(art, view, real, layout.size);
     } else {
         tooltip(art, view, real, vis, zoom);
     }
     pinned_card(art, view, vis, zoom);
 }
 
-/// The right-clicked (or long-pressed) card, full size over a dimmed table.
-fn pinned_card(art: &Art, view: &View, vis: Rect, zoom: f32) {
-    let Some(id) = view.pinned else {
+/// A card is inspected independently of the table, even if the table
+/// was already zoomed and panned when the card opened.
+struct PinnedCard {
+    id: FaceId,
+    touch: bool,
+    zoom: f32,
+    pan_px: Vec2,
+    art: Art,
+}
+
+impl PinnedCard {
+    fn new(id: FaceId, touch: bool) -> Self {
+        Self {
+            id,
+            touch,
+            zoom: 1.,
+            pan_px: Vec2::ZERO,
+            art: Art::default(),
+        }
+    }
+
+    /// Consume the gestures before either the table or its scroll panels see them.
+    fn gestures(&mut self, touch: &mut gfx::TouchFrame, screen: Vec2) {
+        if let Some((center, delta, scale)) = touch.pinch.take() {
+            // Keep the point under the previous pinch center under the new one.
+            let anchor = center - screen / 2.;
+            let next = (self.zoom * scale).clamp(1., MAX_ZOOM);
+            self.pan_px = anchor + (self.pan_px + delta - anchor) * (next / self.zoom);
+            if next != self.zoom {
+                self.art.titles.get_mut().clear();
+                self.art.layouts.get_mut().clear();
+            }
+            self.zoom = next;
+        }
+        if let Some((_, delta)) = touch.drag.take() {
+            self.pan_px += delta;
+        }
+    }
+
+    fn rect(&mut self, vis: Rect, density: f32, table_zoom: f32) -> Rect {
+        let width = if self.touch {
+            (vis.w * 0.94).min(vis.h * 0.82 * CARD_W / CARD_H)
+        } else {
+            700. / table_zoom
+        };
+        let size = vec2(width, width * CARD_H / CARD_W) * self.zoom;
+        // Center axes that still fit. On the others stop at the card edge.
+        let limit = ((size - vec2(vis.w, vis.h)) * (density / 2.)).max(Vec2::ZERO);
+        self.pan_px = self.pan_px.clamp(-limit, limit);
+        let corner = vis.center() + self.pan_px / density - size / 2.;
+        Rect::new(corner.x, corner.y, size.x, size.y)
+    }
+}
+
+fn pinned_card(art: &Art, view: &mut View, vis: Rect, zoom: f32) {
+    let Some(card) = &mut view.pinned else {
         return;
     };
-    let cover = Rect::new(
-        vis.x.min(0.),
-        vis.y.min(0.),
-        vis.right().max(W) - vis.x.min(0.),
-        vis.bottom().max(H) - vis.y.min(0.),
-    );
-    draw_rectangle(cover.x, cover.y, cover.w, cover.h, pal().scrim);
-    gfx::cover("pinned", cover);
-    let inv = 1. / zoom.max(1.);
-    let (w, h) = (700. * inv, 500. * inv);
-    let center = if zoom > 1.01 {
-        vis.center()
-    } else {
-        vec2(W / 2., H / 2.)
-    };
-    let r = Rect::new(center.x - w / 2., center.y - h / 2. - 14. * inv, w, h);
+    draw_rectangle(vis.x, vis.y, vis.w, vis.h, pal().scrim);
+    gfx::cover("pinned", vis);
+    let r = card.rect(vis, art.density, zoom);
+    let s = r.w / 700.;
     rrect(
-        Rect::new(r.x + 6. * inv, r.y + 9. * inv, w, h),
-        23. * inv,
+        Rect::new(r.x + 6. * s, r.y + 9. * s, r.w, r.h),
+        23. * s,
         pal().card_shadow,
     );
-    art.draw_full(id, r);
-    centered(
-        if gfx::is_touch_pointer() {
-            "Tap anywhere to close"
+    // Reuse the same raster artwork throughout a pinch. Text is typeset
+    // at the displayed size, with only the current layout kept in memory.
+    card.art
+        .begin_frame(art.density, art.martian_internet_printed);
+    PX.set(art.density / card.zoom);
+    card.art.draw_full(card.id, r);
+    PX.set(art.density);
+    if card.zoom <= 1.01 {
+        let (hint, font) = if card.touch {
+            ("Pinch to zoom · Tap to close", vis.w.min(vis.h) * 0.034)
         } else {
-            "Click anywhere to close"
-        },
-        center.x,
-        r.bottom() + 32. * inv,
-        15. * inv,
-        pal().muted,
-        false,
-    );
+            ("Click anywhere to close", 15. / zoom)
+        };
+        centered(
+            hint,
+            vis.center().x,
+            r.bottom() + font * 1.9,
+            font,
+            pal().ink,
+            false,
+        );
+    }
 }
 
 // ------------------------------------------------------------------- setup
@@ -4105,7 +4183,7 @@ fn strength_slider(
         (0.0, "0 (Random)", -1),
         (greedy_t, "860 (Policy)", 0),
         (strength::SLIDER_CALIBRATED_SPLIT, "1,410", 0),
-        (1.0, "32k sims", 1),
+        (1.0, if full < 430. { "32k" } else { "32k sims" }, 1),
     ];
     for (pos, text, align) in ticks {
         let tx = track.x + track.w * pos;
@@ -4154,6 +4232,23 @@ fn strength_slider(
     );
 }
 
+const SETUP_H: f32 = 836.;
+const SETUP_MAX_W: f32 = 752.;
+
+/// Keep the same form and scale on both sides of a square window. Fit
+/// vertically until the controls would be too narrow, then fit by width.
+fn setup_size(window: Vec2) -> Vec2 {
+    let aspect = (window.x / window.y.max(1.)).clamp(0.4, 4.);
+    let margin = (24. * aspect).clamp(12., 24.);
+    let h = (SETUP_H + 2. * margin).max(400. / aspect);
+    vec2(h * aspect, h)
+}
+
+fn setup_panel(size: Vec2) -> Rect {
+    let w = (size.x - 16.).min(SETUP_MAX_W);
+    Rect::new((size.x - w) / 2., (size.y - SETUP_H) / 2., w, SETUP_H)
+}
+
 fn setup(
     settings: &mut Settings,
     input: &Input,
@@ -4161,10 +4256,16 @@ fn setup(
     has_game: bool,
     busy: bool,
     error: &str,
+    size: Vec2,
 ) -> Option<SetupAction> {
-    const PANEL_W: f32 = 640.;
-    const PANEL_H: f32 = 678.;
-    let panel = Rect::new((W - PANEL_W) / 2., (H - PANEL_H) / 2., PANEL_W, PANEL_H);
+    let panel = setup_panel(size);
+    let padding = (panel.w / 24.).clamp(16., 32.);
+    let x = panel.x + padding;
+    let full = panel.w - 2. * padding;
+    let compact = full < 480.;
+    let button_h = 44.;
+    let section_h = button_h + 30.;
+    let second_row = button_h + 6.;
     draw_rectangle(panel.x + 4., panel.y + 6., panel.w, panel.h, pal().shadow);
     boxed(panel, 10., pal().paper, pal().line);
     draw_rectangle(panel.x + 4., panel.y + 4., panel.w - 8., 52., pal().bar);
@@ -4188,8 +4289,16 @@ fn setup(
     );
     if has_game
         && input.button(
-            "Back to game  (Esc)",
-            Rect::new(panel.right() - 192., panel.y + 13., 172., 32.),
+            if compact {
+                "Back to game"
+            } else {
+                "Back to game  (Esc)"
+            },
+            if compact {
+                Rect::new(panel.right() - 154., panel.y + 10., 140., 40.)
+            } else {
+                Rect::new(panel.right() - 198., panel.y + 10., 184., 40.)
+            },
             true,
             Style::Bar,
         )
@@ -4197,26 +4306,29 @@ fn setup(
         return Some(SetupAction::Return);
     }
 
-    let x = panel.x + 32.;
-    let full = panel.w - 64.;
     let mut y = panel.y + 68.;
     let style = |on: bool| if on { Style::Primary } else { Style::Secondary };
 
     // Theme (applies live to both the table and setup).
     label("Theme", x, y + 14., 14., pal().muted);
     let top = y + 22.;
-    let theme_pitch = (full + 8.) / 4.;
+    let half = (full - 12.) / 2.;
     for (i, theme) in Theme::ALL.into_iter().enumerate() {
         if input.button(
             theme.name(),
-            Rect::new(x + i as f32 * theme_pitch, top, theme_pitch - 8., 34.),
+            Rect::new(
+                x + (i % 2) as f32 * (half + 12.),
+                top + (i / 2) as f32 * second_row,
+                half,
+                button_h,
+            ),
             true,
             style(settings.theme == theme),
         ) {
             settings.theme = theme;
         }
     }
-    y += 66.;
+    y += section_h + second_row;
 
     // Divider before New Game controls.
     draw_line(x, y, x + full, y, 1., pal().wire);
@@ -4227,14 +4339,13 @@ fn setup(
     // Mode.
     label("Mode", x, y + 14., 14., pal().muted);
     let top = y + 22.;
-    let half = (full - 12.) / 2.;
     for (i, (name, two_player)) in [("vs AI", false), ("2-player", true)]
         .into_iter()
         .enumerate()
     {
         if input.button(
             name,
-            Rect::new(x + i as f32 * (half + 12.), top, half, 36.),
+            Rect::new(x + i as f32 * (half + 12.), top, half, button_h),
             true,
             style(settings.two_player == two_player),
         ) {
@@ -4243,12 +4354,14 @@ fn setup(
             gfx::drop_focus();
         }
     }
-    y += 66.;
+    y += section_h;
 
     // Expansions: Random (default, uniform over 32 modes) or manual picks.
     label("Expansions", x, y + 14., 14., pal().muted);
     let exp_note = if settings.random_expansions {
         "Random set".to_owned()
+    } else if compact {
+        "Base always included".to_owned()
     } else {
         super::engine::mode_name(settings.expansions())
     };
@@ -4260,10 +4373,18 @@ fn setup(
         pal().muted,
     );
     let top = y + 22.;
-    let exp_pitch = (full + 6.) / 6.;
+    let exp_pitch = (full + 6.) / 3.;
+    let expansion_rect = |i: usize| {
+        Rect::new(
+            x + (i % 3) as f32 * exp_pitch,
+            top + (i / 3) as f32 * second_row,
+            exp_pitch - 6.,
+            button_h,
+        )
+    };
     if input.button(
         "Random",
-        Rect::new(x, top, exp_pitch - 6., 36.),
+        expansion_rect(0),
         true,
         style(settings.random_expansions),
     ) {
@@ -4279,12 +4400,7 @@ fn setup(
     let mut clicked_expansion = None;
     for (i, (name, enabled)) in manual_flags.into_iter().enumerate() {
         let on = !settings.random_expansions && enabled;
-        if input.button(
-            name,
-            Rect::new(x + (i + 1) as f32 * exp_pitch, top, exp_pitch - 6., 36.),
-            true,
-            style(on),
-        ) {
+        if input.button(name, expansion_rect(i + 1), true, style(on)) {
             clicked_expansion = Some(i);
         }
     }
@@ -4306,7 +4422,7 @@ fn setup(
         };
         *target = !*target;
     }
-    y += 66.;
+    y += section_h + second_row;
 
     // Seat.
     label(
@@ -4324,14 +4440,14 @@ fn setup(
     for i in 0..2 {
         if input.button(
             &format!("Player {}", i + 1),
-            Rect::new(x + i as f32 * (half + 12.), top, half, 36.),
+            Rect::new(x + i as f32 * (half + 12.), top, half, button_h),
             true,
             style(settings.human == i),
         ) {
             settings.human = i;
         }
     }
-    y += 66.;
+    y += section_h;
 
     // AI strength slider (or seat switching in 2-player mode).
     if settings.two_player {
@@ -4343,7 +4459,7 @@ fn setup(
             } else {
                 "Autoswitch: off"
             },
-            Rect::new(x, top, half, 36.),
+            Rect::new(x, top, half, button_h),
             true,
             Style::Primary,
         ) {
@@ -4352,6 +4468,13 @@ fn setup(
     } else {
         label("AI strength", x, y + 14., 14., pal().muted);
         let note = strength::readout(settings.elo, settings.sims, settings.temperature);
+        let note = if measure(&note, 14., true) <= full - 100. {
+            note
+        } else if settings.elo.is_none() && settings.sims > 0 {
+            format!("{} sims per move", settings.sims)
+        } else {
+            shorten(&note, full - 106., 14.)
+        };
         heading(
             &note,
             x + full - measure(&note, 14., true),
@@ -4361,7 +4484,7 @@ fn setup(
         );
         strength_slider(settings, input, &mut fields.strength_drag, x, y + 20., full);
     }
-    y += 72.;
+    y += 76.;
 
     // Optional seed + Roll button.
     label("Seed", x, y + 14., 14., pal().muted);
@@ -4379,11 +4502,11 @@ fn setup(
         "seed",
         &mut fields.seed,
         "Random",
-        Rect::new(x, top, full - roll_w - 10., 38.),
+        Rect::new(x, top, full - roll_w - 10., button_h),
     );
     if input.button(
         "Roll",
-        Rect::new(x + full - roll_w, top, roll_w, 38.),
+        Rect::new(x + full - roll_w, top, roll_w, button_h),
         true,
         Style::Secondary,
     ) {
@@ -4392,7 +4515,7 @@ fn setup(
         gfx::drop_focus();
     }
     let seed = parse_optional_seed(&fields.seed);
-    y += 68.;
+    y += section_h;
 
     // Validation or status message.
     if let Err(message) = &seed {
@@ -4403,21 +4526,24 @@ fn setup(
     y += 28.;
 
     // Start new game (uses Mode, Expansions, Seat, AI strength, Seed above).
+    let start_h = 48.;
     if input.button(
         "Start new game",
-        Rect::new(x, y, full, 44.),
+        Rect::new(x, y, full, start_h),
         !busy && seed.is_ok(),
         Style::Primary,
     ) {
         return Some(SetupAction::Start { resume: false });
     }
-    y += 58.;
+    y += start_h + 14.;
 
     // Divider before Resume Saved Game (independent of New Game settings).
     draw_line(x, y, x + full, y, 1., pal().wire);
     y += 18.;
     label(
-        if cfg!(target_arch = "wasm32") {
+        if compact {
+            "Resume saved game"
+        } else if cfg!(target_arch = "wasm32") {
             "Resume saved game (browser autosave, or drop .txt)"
         } else {
             "Resume saved game (.txt — or drop a file)"
@@ -4437,11 +4563,11 @@ fn setup(
         } else {
             "Path to saved game"
         },
-        Rect::new(x, top, full - load_w - 10., 38.),
+        Rect::new(x, top, full - load_w - 10., button_h),
     );
     if input.button(
         "Load",
-        Rect::new(x + full - load_w, top, load_w, 38.),
+        Rect::new(x + full - load_w, top, load_w, button_h),
         !busy && !settings.resume.trim().is_empty(),
         Style::Secondary,
     ) {
@@ -4453,9 +4579,10 @@ fn setup(
 /// Maximum camera zoom multiplier over the fit-to-window scale.
 const MAX_ZOOM: f32 = 5.0;
 
-/// In-app camera for pinch-to-zoom and panning over the 1840x960 canvas.
+/// In-app camera for pinch-to-zoom and panning over the current layout.
 /// Keeps text and procedural sprites crisp at any zoom level.
 struct Camera {
+    size: Vec2,
     zoom: f32,
     pan: Vec2,
     art_density: f32,
@@ -4464,6 +4591,7 @@ struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
+            size: vec2(W, H),
             zoom: 1.0,
             pan: Vec2::ZERO,
             art_density: 0.0,
@@ -4472,8 +4600,10 @@ impl Default for Camera {
     }
 }
 impl Camera {
-    fn fit_density(px_size: Vec2) -> f32 {
-        (px_size.x / W).min(px_size.y / H).max(0.1)
+    fn fit_density(&self, px_size: Vec2) -> f32 {
+        (px_size.x / self.size.x)
+            .min(px_size.y / self.size.y)
+            .max(0.1)
     }
     fn zoomed(&self) -> bool {
         self.zoom > 1.01
@@ -4489,15 +4619,15 @@ impl Camera {
             self.pan = Vec2::ZERO;
             return;
         }
-        let d = Self::fit_density(px_size) * self.zoom;
+        let d = self.fit_density(px_size) * self.zoom;
         let vis = px_size / d;
-        let max_pan = ((vec2(W, H) - vis) / 2.).max(Vec2::ZERO);
+        let max_pan = ((self.size - vis) / 2.).max(Vec2::ZERO);
         self.pan = self.pan.clamp(-max_pan, max_pan);
     }
     /// Applies a pinch/zoom gesture in physical pixels, keeping the table point
     /// under `center_px - pan_px` anchored at `center_px`.
     fn apply_pinch(&mut self, px_size: Vec2, center_px: Vec2, pan_px: Vec2, scale: f32) {
-        let fit = Self::fit_density(px_size);
+        let fit = self.fit_density(px_size);
         let z0 = self.zoom;
         let z1 = (z0 * scale).clamp(1.0, MAX_ZOOM);
         let d0 = fit * z0;
@@ -4519,14 +4649,14 @@ impl Camera {
         let screen = ctx.content_rect();
         let px_size = screen.size() * density;
         self.clamp_pan(px_size);
-        let wanted = Self::fit_density(px_size) * self.zoom;
+        let wanted = self.fit_density(px_size) * self.zoom;
         if (wanted - density).abs() > 1e-4 {
             // Applies from the next frame, which egui paints at once.
             ctx.set_pixels_per_point(wanted);
         }
-        let max_pan_now = ((vec2(W, H) - screen.size()) / 2.).max(Vec2::ZERO);
+        let max_pan_now = ((self.size - screen.size()) / 2.).max(Vec2::ZERO);
         let pan_now = self.pan.clamp(-max_pan_now, max_pan_now);
-        let origin = screen.min.to_vec2() + (screen.size() - vec2(W, H)) / 2. + pan_now;
+        let origin = screen.min.to_vec2() + (screen.size() - self.size) / 2. + pan_now;
         let vis = Rect::new(
             screen.min.x - origin.x,
             screen.min.y - origin.y,
@@ -4606,6 +4736,7 @@ pub struct App {
     error: String,
     view: View,
     camera: Camera,
+    setup_camera: Camera,
     touch: gfx::TouchTracker,
     /// The theme egui's own widgets were last styled for.
     styled: Option<Theme>,
@@ -4659,6 +4790,7 @@ impl App {
             error: String::new(),
             view: View::default(),
             camera: Camera::default(),
+            setup_camera: Camera::default(),
             touch: gfx::TouchTracker::default(),
             styled: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -4674,17 +4806,20 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        let pressed = |key| ctx.input(|i| i.key_pressed(key));
         #[cfg(not(target_arch = "wasm32"))]
-        if gfx::key_pressed(KeyCode::F11) {
+        if pressed(KeyCode::F11) {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
         }
-        if gfx::key_pressed(KeyCode::Escape) {
+        if pressed(KeyCode::Escape) {
             let view = &mut self.view;
             if !self.menu && view.pinned.is_some() {
                 view.pinned = None;
             } else if !self.menu && view.touch_tooltip.is_some() {
                 view.touch_tooltip = None;
+            } else if !self.menu && view.expanded {
+                view.expanded = false;
             } else if !self.menu && view.safe.is_some() {
                 view.safe = None;
                 view.safe_pinned = false;
@@ -4692,12 +4827,13 @@ impl App {
                 view.popup = None;
             } else if self.game.is_some() {
                 self.menu = !self.menu;
+                self.setup_camera.reset();
                 self.fields.strength_drag = false;
-                gfx::drop_focus();
+                ctx.memory_mut(|m| m.stop_text_input());
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if gfx::key_pressed(KeyCode::F12) {
+        if pressed(KeyCode::F12) {
             let _ = std::fs::create_dir_all(DATA_DIR);
             let path = std::path::Path::new(DATA_DIR).join("screenshot.png");
             ctx.request_screenshot(move |image| {
@@ -4706,8 +4842,6 @@ impl App {
                 }
             });
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = ctx;
     }
 
     fn finish_open(&mut self, result: Result<Game, String>) {
@@ -4727,6 +4861,7 @@ impl App {
                 self.error = settings.save().err().unwrap_or_default();
                 self.game = Some(g);
                 self.menu = false;
+                self.camera.reset();
                 self.fields.strength_drag = false;
                 self.view = View::default();
             }
@@ -4867,7 +5002,7 @@ impl App {
         }
         let theme = self.settings.theme;
         let busy = self.is_opening() || self.game.as_ref().is_some_and(Game::thinking);
-        table_background(&self.art);
+        table_background(&self.art, self.setup_camera.size);
         let action = setup(
             &mut self.settings,
             input,
@@ -4875,6 +5010,7 @@ impl App {
             self.game.is_some(),
             busy,
             &self.error,
+            self.setup_camera.size,
         );
         // A theme applies at once and is remembered without starting a game.
         if self.settings.theme != theme
@@ -4962,50 +5098,73 @@ fn save_screenshot(image: &egui::ColorImage, path: &std::path::Path) -> Result<(
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Escape and a completed load can switch which camera fits this frame.
+        self.keys(&ctx);
+        self.update();
         let cur_density = ctx.pixels_per_point();
         let px_size = ctx.content_rect().size() * cur_density;
-        let touch = self.touch.step(&ctx, px_size);
+        let window = px_size / ctx.native_pixels_per_point().unwrap_or(1.);
+        let layout = Layout::new(window.round());
+        if layout.size != self.camera.size {
+            self.view.safe = None;
+            self.view.touch_tooltip = None;
+            self.view.hand_drag = None;
+            self.view.log_drag = None;
+            self.view.log = None;
+            self.art.clear_cache();
+        }
+        self.camera.size = layout.size;
+        let menu = self.menu;
+        let camera = if menu {
+            self.setup_camera.size = setup_size(window.round());
+            &mut self.setup_camera
+        } else {
+            &mut self.camera
+        };
+        let mut touch = self.touch.step(&ctx, px_size);
+        if let Some(card) = &mut self.view.pinned {
+            card.gestures(&mut touch, px_size);
+        }
         let pinching = touch.multitouch || touch.pinch.is_some();
         if let Some((center_px, pan_px, scale)) = touch.pinch {
-            self.camera.panning = false;
-            self.camera.apply_pinch(px_size, center_px, pan_px, scale);
+            camera.panning = false;
+            camera.apply_pinch(px_size, center_px, pan_px, scale);
         }
-        if touch.drag.is_none() || touch.multitouch || !self.camera.zoomed() {
-            self.camera.panning = false;
+        if touch.drag.is_none() || touch.multitouch || !camera.zoomed() {
+            camera.panning = false;
         }
         // If a single-finger drag is already locked to camera panning, apply it
         // before drawing so the table moves with zero frame latency.
-        if self.camera.panning
+        if camera.panning
             && let Some((_, delta_px)) = touch.drag
         {
-            self.camera
-                .apply_pan(px_size, delta_px / cur_density.max(0.01));
+            camera.apply_pan(px_size, delta_px / cur_density.max(0.01));
         }
-        let (origin, vis) = self.camera.fit(&ctx);
+        let (origin, vis) = camera.fit(&ctx);
         THEME.set(self.settings.theme);
         if self.styled != Some(self.settings.theme) {
             gfx::apply_theme(&ctx, pal());
             self.styled = Some(self.settings.theme);
         }
-        gfx::begin(&ctx, origin, touch, self.camera.panning);
+        gfx::begin(&ctx, origin, touch, camera.panning);
         // A match shows the rule it plays; new matches play the printed one.
         let martian_internet_printed = self
             .game
             .as_ref()
             .is_none_or(|g| g.view.martian_internet_printed);
-        let art_density = self.camera.art_density(cur_density, pinching);
+        let art_density = camera.art_density(cur_density, pinching);
         self.art.begin_frame(art_density, martian_internet_printed);
-        let real_input = Input::read(self.camera.zoomed());
-        let over_zoom_pill = self.camera.zoomed()
-            && zoom_reset_rect(self.camera.zoom, vis).contains(real_input.mouse);
+        let real_input = Input::read(camera.zoomed());
+        // A tap dismissing a card must not also reset the table underneath.
+        let show_reset = self.view.pinned.is_none() && camera.zoomed();
+        let over_zoom_pill =
+            show_reset && zoom_reset_rect(camera.zoom, vis).contains(real_input.mouse);
         let blocked = Input::blocked();
         let input = if over_zoom_pill {
             &blocked
         } else {
             &real_input
         };
-        self.keys(&ctx);
-        self.update();
         if self.menu {
             self.setup_screen(&ctx, input);
         } else if let Some(g) = &mut self.game {
@@ -5015,8 +5174,11 @@ impl eframe::App for App {
                 &self.art,
                 &mut self.view,
                 &mut self.menu,
-                vis,
-                self.camera.zoom,
+                TableViewport {
+                    layout,
+                    vis,
+                    zoom: self.camera.zoom,
+                },
             );
             let settings = &mut self.settings;
             if g.two_player && (settings.human != g.human || settings.auto_switch != g.auto_switch)
@@ -5028,22 +5190,33 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.camera.zoomed() && zoom_reset_pill(self.camera.zoom, vis, &real_input) {
-            self.camera.reset();
+        let camera = if menu {
+            &mut self.setup_camera
+        } else {
+            &mut self.camera
+        };
+        if show_reset
+            && self.view.pinned.is_none()
+            && zoom_reset_pill(camera.zoom, vis, &real_input)
+        {
+            camera.reset();
             ctx.request_repaint();
         }
         let (animating, drag_claimed) = gfx::end();
         let mut panned_now = false;
-        if !self.camera.panning
+        if !camera.panning
             && !drag_claimed
-            && self.camera.zoomed()
+            && camera.zoomed()
             && !touch.multitouch
             && let Some((_, delta_px)) = touch.drag
         {
-            self.camera.panning = true;
-            self.camera
-                .apply_pan(px_size, delta_px / cur_density.max(0.01));
+            camera.panning = true;
+            camera.apply_pan(px_size, delta_px / cur_density.max(0.01));
             panned_now = true;
+        }
+        if self.menu != menu {
+            self.setup_camera.reset();
+            ctx.request_repaint();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.smoke(&ctx);
@@ -5169,7 +5342,7 @@ mod tests {
             art.begin_frame(density, false);
             assert!(art.sprites.get_mut().is_empty());
             for color in CardColor::ALL {
-                for (w, h) in [(BOARD_H5 * CARD_W / CARD_H, BOARD_H5), (HAND_W, HAND_H)] {
+                for (w, h) in [(163. * CARD_W / CARD_H, 163.), (166., 118.)] {
                     art.sprites.get_mut().insert(
                         Key::Frame(color, false, phys(w), phys(h)),
                         placeholder.clone(),
@@ -5188,7 +5361,7 @@ mod tests {
 
     #[test]
     fn pagination_clicks_never_hit_even_full_width_choice_rows() {
-        let panel = Rect::new(MAIN_X, CHOICE_Y, MAIN_W, CHOICE_H);
+        let panel = Layout::new(vec2(W, H)).choices;
         let all_options = all_options_rect(panel);
         let pagers = choice_pager_rects(panel);
         assert!(!pagers.iter().any(|pager| pager.overlaps(&all_options)));
@@ -5314,31 +5487,111 @@ mod tests {
     }
 
     #[test]
-    fn boards_and_two_hand_rows_fit_between_the_panels() {
-        // Each board keeps room for its splay peeks and buried-card strip.
-        const {
-            assert!(OPP_Y + BOARD_H5 + STRIP_GAP + 18. <= MID_Y);
-            assert!(BOARD_H6 <= BOARD_H5);
-            assert!(MID_Y + MID_H <= OWN_Y);
-            assert!(OWN_Y + BOARD_H5 + STRIP_GAP + 18. <= HAND_Y);
-            let rows = HAND_ROWS as f32 * (HAND_H + HAND_GAP) - HAND_GAP;
-            assert!(HAND_Y + rows <= CHOICE_Y - 6.);
-            assert!(CHOICE_Y + CHOICE_H <= H - 6.);
-            assert!(LOG_Y > TABS_Y + 28.);
+    fn inspecting_a_card_consumes_pinch_and_pan_without_moving_the_table() {
+        let screen = vec2(780., 1688.);
+        let density = 2.;
+        let vis = Rect::new(300., 15., 390., 844.);
+        let mut card = PinnedCard::new(0, true);
+        let fit = card.rect(vis, density, 2.5);
+        assert!(fit.w > vis.w * 0.9 && fit.w < vis.w);
+        let anchor = screen / 2. + vec2(80., 0.);
+        let mut gesture = gfx::TouchFrame {
+            pinch: Some((anchor, Vec2::ZERO, 2.)),
+            ..Default::default()
+        };
+        card.gestures(&mut gesture, screen);
+        assert!(gesture.pinch.is_none());
+        let enlarged = card.rect(vis, density, 2.5);
+        assert_eq!(enlarged.w, fit.w * 2.);
+        assert!((enlarged.center().x - (fit.center().x - 40.)).abs() < 0.001);
+
+        gesture.drag = Some((anchor, vec2(2000., 2000.)));
+        card.gestures(&mut gesture, screen);
+        assert!(gesture.drag.is_none());
+        let edge = card.rect(vis, density, 2.5);
+        assert!((edge.x - vis.x).abs() < 0.001);
+        assert!((edge.center().y - vis.center().y).abs() < 0.001);
+
+        gesture.pinch = Some((anchor, Vec2::ZERO, 0.5));
+        card.gestures(&mut gesture, screen);
+        assert_eq!(card.rect(vis, density, 2.5), fit);
+    }
+
+    #[test]
+    fn card_preview_fits_landscape_and_reopens_at_initial_zoom() {
+        let vis = Rect::new(44., 120., 844., 390.);
+        let mut card = PinnedCard::new(0, true);
+        let fit = card.rect(vis, 1., 3.);
+        assert!(fit.h > vis.h * 0.8 && fit.h < vis.h);
+        let mut gesture = gfx::TouchFrame {
+            pinch: Some((vec2(422., 195.), Vec2::ZERO, 2.)),
+            ..Default::default()
+        };
+        card.gestures(&mut gesture, vec2(844., 390.));
+        assert!(card.rect(vis, 1., 3.).h > vis.h);
+        assert_eq!(PinnedCard::new(1, true).rect(vis, 1., 3.), fit);
+    }
+
+    #[test]
+    fn setup_keeps_the_whole_form_visible_on_phones_and_desktops() {
+        for window in [
+            vec2(320., 568.),
+            vec2(390., 844.),
+            vec2(412., 915.),
+            vec2(768., 1024.),
+            vec2(900., 950.),
+            vec2(844., 390.),
+            vec2(W, H),
+            vec2(3440., 1440.),
+        ] {
+            let size = setup_size(window);
+            let panel = setup_panel(size);
+            assert!(panel.w >= 384. - 0.01);
+            assert!(panel.w > size.x * 0.9 || panel.w == SETUP_MAX_W);
+            assert!(panel.x >= 8. && panel.right() <= size.x - 8.);
+            assert!(panel.y > 6. && panel.bottom() + 6. < size.y);
+            assert!(panel.h > size.y * 0.9);
+            assert!((size.x / size.y - window.x / window.y).abs() < 0.001);
         }
-        // The hand scrollbar sits right of the last column.
-        let per_row = hand_per_row();
-        assert!(per_row >= 8);
-        assert!(per_row as f32 * (HAND_W + HAND_GAP) - HAND_GAP <= MAIN_W - 8.);
-        for artifacts in [false, true] {
-            let columns = if artifacts { 6 } else { 5 };
-            let rects: Vec<_> = (0..columns)
-                .map(|i| board_rect(artifacts, i, OWN_Y))
-                .collect();
-            assert!((rects[columns - 1].right() - (MAIN_X + MAIN_W)).abs() < 0.01);
-            assert!(rects.windows(2).all(|w| w[0].right() + 8. < w[1].x));
+    }
+
+    #[test]
+    fn resizing_through_square_and_wide_windows_does_not_jump_setup_scale() {
+        let pixels = |width| {
+            let size = setup_size(vec2(width, 800.));
+            let panel = setup_panel(size);
+            vec2(panel.w, panel.h) * (800. / size.y)
+        };
+        let mut previous = pixels(320.);
+        for width in 321..=2400 {
+            let current = pixels(width as f32);
+            assert!((current - previous).abs().max_elem() < 2.1);
+            previous = current;
         }
-        assert!(POPUP_AREA.bottom() < CHOICE_Y);
+        assert_eq!(pixels(800.), pixels(1840.));
+    }
+
+    #[test]
+    fn pinch_uses_the_resized_table_and_keeps_the_layout() {
+        for size in [vec2(1280., 800.), vec2(900., 1200.), vec2(2400., 900.)] {
+            let layout = Layout::new(size);
+            let mut cam = Camera {
+                size: layout.size,
+                ..Default::default()
+            };
+            let bounds = cam.size;
+            let anchor = layout.hand.center();
+            let pixels = size * 2.;
+            let point = anchor * cam.fit_density(pixels);
+            cam.apply_pinch(pixels, point, Vec2::ZERO, 2.);
+            let projected =
+                (anchor + cam.pan - bounds / 2.) * cam.fit_density(pixels) * cam.zoom + pixels / 2.;
+            assert!((projected - point).length() < 0.01);
+            cam.apply_pan(pixels, vec2(1e5, 1e5));
+            assert!((cam.pan - bounds / 4.).length() < 0.01);
+            cam.reset();
+            assert_eq!(cam.size, bounds);
+        }
     }
 
     #[test]

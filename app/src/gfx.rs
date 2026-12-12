@@ -1,7 +1,5 @@
-//! The table's drawing and input layer on egui. Layout is in canvas units:
-//! the 1840 x 960 design, letterboxed into the window. egui's points are
-//! canvas units (the app sets pixels-per-point to fit the canvas), so the
-//! canvas only adds an origin offset.
+//! The table's drawing and input layer on egui. Layout uses egui points,
+//! scaled to fit the current window and camera zoom.
 //!
 //! Drawing goes through egui's painter in call order on one layer, so later
 //! calls cover earlier ones, as a painter's canvas should. Real egui
@@ -20,7 +18,7 @@ pub use eframe::egui::{Key, Vec2, vec2};
 
 use super::theme::Palette;
 
-/// The design canvas the table is laid out on.
+/// Reference size and initial desktop window dimensions.
 pub const W: f32 = 1840.;
 pub const H: f32 = 960.;
 
