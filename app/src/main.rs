@@ -168,8 +168,8 @@ mod tests {
         png
     }
 
-    /// The Windows build links `assets/inari.ico`. After changing the mark,
-    /// rewrite it with `INARI_ICO=1 cargo test -p inari icon_file`.
+    /// After changing the mark, regenerate the Windows and web icons with
+    /// `INARI_ICO=1 cargo test -p inari icon_file`.
     #[test]
     fn icon_file() {
         let sizes = [16, 24, 32, 48, 64, 256];
@@ -186,11 +186,17 @@ mod tests {
             offset += png.len();
         }
         ico.extend(pngs.concat());
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/inari.ico");
-        if std::env::var_os("INARI_ICO").is_some() {
-            std::fs::write(path, &ico).unwrap();
+        for (file, bytes) in [
+            ("assets/inari.ico", ico),
+            ("web/icon-192.png", png(192)),
+            ("web/icon-512.png", png(512)),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+            if std::env::var_os("INARI_ICO").is_some() {
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let stale = std::fs::read(path).ok() != Some(bytes);
+            assert!(!stale, "{file} is stale: rerun with INARI_ICO=1");
         }
-        let stale = std::fs::read(path).ok() != Some(ico);
-        assert!(!stale, "assets/inari.ico is stale: rerun with INARI_ICO=1");
     }
 }

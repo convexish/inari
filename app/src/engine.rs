@@ -1127,6 +1127,11 @@ fn sentence(game: &Game, event: &Event, viewer: usize) -> Vec<Seg> {
             }
             segs
         }
+        Event::NotVulnerable { player } => vec![text(if index(*player) == viewer {
+            "(you are not vulnerable)"
+        } else {
+            "(opponent not vulnerable)"
+        })],
         // An announced choice reads as the menu showed it.
         Event::Chose {
             player,
@@ -1412,6 +1417,7 @@ impl Nesting {
             Event::AgeZeroIntroduced { .. }
             | Event::FigureSearch { .. }
             | Event::Shuffled { .. } => Some(true),
+            Event::NotVulnerable { .. } => Some(false),
             // Endorsement is a rule of the Dogma action, never karma; a coin
             // flip is Quantum Computers' own operation.
             Event::Endorsed { .. }

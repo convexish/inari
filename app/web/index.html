@@ -4,6 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Inari</title>
+  <meta name="theme-color" content="#141210" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <style>
     html, body {
       margin: 0;
@@ -55,7 +58,7 @@
     // Inari uses right-click to enlarge cards; keep the browser menu out of the way.
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    // The build writes the wasm's hash here; it versions the cached bundle.
+    // Load the game first so the offline install can reuse the downloaded bundle.
     fetch("./pkg/version.txt", { cache: "no-store" })
       .then((response) => (response.ok ? response.text() : String(Date.now())))
       .then((text) => {
@@ -63,6 +66,13 @@
         return import(`./pkg/inari.js?v=${v}`).then(({ default: init }) =>
           init({ module_or_path: `./pkg/inari_bg.wasm?v=${v}` }),
         );
+      })
+      .then(() => {
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.register("./sw.js").catch((error) => {
+            console.warn("Inari offline install failed", error);
+          });
+        }
       })
       .catch((error) => {
         const loading = document.getElementById("inari-loading");

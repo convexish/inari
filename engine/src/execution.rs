@@ -794,6 +794,11 @@ pub enum Event {
         auspice: bool,
         kind: DogmaKind,
     },
+    /// The named player is not vulnerable to this Dogma's demands.
+    /// Narrated games only, once per Dogma containing a demand.
+    NotVulnerable {
+        player: Player,
+    },
     /// A Figure's karma clause triggered and is about to run. Narrated games
     /// only ([`Game::with_narration`]). `would` is the operation a First or
     /// Instead clause interrupts, performed by `actor`; its card may be
@@ -3460,6 +3465,18 @@ impl Game {
                                 auspice: icon == Icon::Avatar,
                                 kind,
                             });
+                            if sharing
+                                && self
+                                    .position
+                                    .card(card)
+                                    .effects
+                                    .iter()
+                                    .any(|effect| effect.kind == EffectKind::Demand)
+                            {
+                                events.push(Event::NotVulnerable {
+                                    player: player.opponent(),
+                                });
+                            }
                         }
                         let extra = self.echo_schedule(card);
                         self.frames.push(Frame::Dogma(Dogma {

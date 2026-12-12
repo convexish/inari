@@ -771,6 +771,47 @@ fn opponent_draw_staying_in_hand_is_only_a_back_even_when_menu_names_it() {
 }
 
 #[test]
+fn medicine_logs_not_vulnerable_only_for_equal_or_greater_health() {
+    for (opponent, health) in [("B001", 0), ("B007", 2), ("B004", 3)] {
+        let cards = ["B029", opponent].map(|code| n::Card::from_code(code).unwrap());
+        let placements = [
+            (CardId(0), Zone::Board(Player::One, cards[0].color)),
+            (CardId(1), Zone::Board(Player::Two, cards[1].color)),
+        ];
+        let pos = Position::new(cards.to_vec(), &placements, Player::One).unwrap();
+        let mut game = Game::new(pos, n::Expansions::BASE)
+            .unwrap()
+            .with_narration();
+        game.take_action(
+            Action::Dogma {
+                card: CardId(0),
+                auspice: false,
+            },
+            n::ActionKind::Regular,
+        )
+        .unwrap();
+        let mut events = Vec::new();
+        game.advance(4096, &mut events).unwrap();
+        let mut notices = events
+            .iter()
+            .filter(|e| matches!(e, Event::NotVulnerable { .. }));
+        if health >= 2 {
+            let event = notices.next().unwrap();
+            for (viewer, expected) in [
+                (0, "(opponent not vulnerable)"),
+                (1, "(you are not vulnerable)"),
+            ] {
+                assert_eq!(
+                    plain(&sentence(&game, event, viewer), viewer, false),
+                    expected
+                );
+            }
+        }
+        assert!(notices.next().is_none());
+    }
+}
+
+#[test]
 fn oars_impossible_transfer_lists_the_revealed_hand_in_the_app_log() {
     let cards = ["B003", "B001", "B006", "B004"].map(|code| n::Card::from_code(code).unwrap());
     let mut game = Game::new(

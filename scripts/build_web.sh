@@ -31,9 +31,12 @@ wasm-bindgen \
   --out-dir "$OUT_DIR" \
   "$WASM"
 
-# index.html fetches this uncached and uses it to version the bundle, so
-# browsers keep the multi-megabyte wasm until it changes.
-sha256sum "$OUT_DIR/inari_bg.wasm" | cut -c1-16 > "$OUT_DIR/version.txt"
+# Change the worker whenever any offline file changes. The browser installs
+# the new cache alongside the old one until the last old tab closes.
+VERSION=$(sha256sum app/web/index.html app/web/manifest.webmanifest app/web/icon-*.png \
+  "$OUT_DIR/inari.js" "$OUT_DIR/inari_bg.wasm" scripts/service_worker.js | sha256sum | cut -c1-16)
+echo "$VERSION" > "$OUT_DIR/version.txt"
+sed "s/__VERSION__/$VERSION/g" scripts/service_worker.js > app/web/sw.js
 
 echo "Built web bundle in $OUT_DIR:"
 ls -lh "$OUT_DIR"

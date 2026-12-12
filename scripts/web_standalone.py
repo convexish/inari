@@ -81,6 +81,8 @@ def main() -> None:
     )
     if count != 1:
         sys.exit(f"expected one module script in {TEMPLATE}, found {count}")
+    # The downloadable file includes no external install metadata or icons.
+    page = re.sub(r'  <link rel="(?:manifest|apple-touch-icon)" [^>]*>\n', "", page)
     out.write_text(page)
     print(f"{out} ({out.stat().st_size / 1e6:.1f} MB)")
 

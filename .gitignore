@@ -9,3 +9,4 @@
 
 # generated WebAssembly bundle
 /app/web/pkg
+/app/web/sw.js
