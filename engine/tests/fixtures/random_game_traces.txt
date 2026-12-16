@@ -208,9 +208,9 @@ figures+cities+echoes 24 8c1f21ec94902733 199
 # figures+cities+echoes Witness { figure_reactions: 1293, city_draws: 361, echo_draws: 1470, forecast_moves: 307, promotions: 190, top_echo_dogmas: 385, artifact_draws: 0, digs: 0, seizures: 0, rotations: 0, museum_claims: 0, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 artifacts 0 fe0c0efed89a1c00 278
 artifacts 1 c8ecf15e0a3f3146 148
-artifacts 2 17b88bd2a56f9888 292
+artifacts 2 c5162585cb901f94 283
 artifacts 3 93cba676809f9bcd 196
-artifacts 4 598b767bf1db639e 253
+artifacts 4 7c5a5d31da2aadb4 179
 artifacts 5 89fac583a8230278 76
 artifacts 6 f45d57a0875aecc9 253
 artifacts 7 abf79138d1d074dd 317
@@ -231,12 +231,12 @@ artifacts 21 52da69632cd6a0ed 258
 artifacts 22 e5f4d62ab0d17b46 220
 artifacts 23 5e6d8e1312e3431c 240
 artifacts 24 924873120c16cd57 205
-# artifacts Witness { figure_reactions: 0, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 428, seizures: 45, rotations: 416, museum_claims: 23, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# artifacts Witness { figure_reactions: 0, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 424, seizures: 45, rotations: 411, museum_claims: 22, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 figures+artifacts 0 a6562046d84b9b3e 245
 figures+artifacts 1 cf1ee1798b06347a 198
 figures+artifacts 2 77d5eced030aff84 276
 figures+artifacts 3 690dc7dde1419b0b 307
-figures+artifacts 4 8b2d1928c46a9cf1 411
+figures+artifacts 4 658ec82195c86dee 243
 figures+artifacts 5 fa8451ee84b5ad15 168
 figures+artifacts 6 c8e08f07bcb058f1 260
 figures+artifacts 7 76e179223a53cce9 245
@@ -250,20 +250,20 @@ figures+artifacts 14 ccee23358abfbfe1 193
 figures+artifacts 15 d72dc6a89408de8d 199
 figures+artifacts 16 7acaf64b08e1496e 249
 figures+artifacts 17 8374da6bb0b41e1b 323
-figures+artifacts 18 2e7c2f8cd763593f 261
+figures+artifacts 18 a50b92020719dac7 233
 figures+artifacts 19 3236dfacaea24626 333
 figures+artifacts 20 51395148447faa35 285
 figures+artifacts 21 dd766ce0de55c6c2 185
 figures+artifacts 22 9cea658066d114b8 333
 figures+artifacts 23 cd63d92d41b26dd3 352
 figures+artifacts 24 ebbed8ffe5db09a8 265
-# figures+artifacts Witness { figure_reactions: 895, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 14, digs: 508, seizures: 60, rotations: 493, museum_claims: 41, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# figures+artifacts Witness { figure_reactions: 903, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 14, digs: 500, seizures: 57, rotations: 485, museum_claims: 43, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 cities+artifacts 0 51f641c903f216db 154
 cities+artifacts 1 eaed7e891b53361e 215
 cities+artifacts 2 bf4ea44d0000a6c9 235
 cities+artifacts 3 cc04e0a1079e92a4 233
 cities+artifacts 4 e0bbc6b86fe65720 244
-cities+artifacts 5 4a3d470331476725 209
+cities+artifacts 5 33d72b5ecb01d5dc 183
 cities+artifacts 6 593a25fd060dba3a 207
 cities+artifacts 7 4ed356afcab8c0bd 206
 cities+artifacts 8 06e2b3b7d8601a18 234
@@ -272,18 +272,18 @@ cities+artifacts 10 0543957ca715c1e3 264
 cities+artifacts 11 82c47005076a2f44 237
 cities+artifacts 12 909411a097d146fd 258
 cities+artifacts 13 313e2318b710b249 188
-cities+artifacts 14 cb422fe299e8c5e0 261
+cities+artifacts 14 2f76d0452399f9ed 198
 cities+artifacts 15 eb15742fd8dbfb14 105
 cities+artifacts 16 7ff794325ccfc7e9 223
 cities+artifacts 17 fcfb1aefe2b8a677 251
 cities+artifacts 18 2576b16efac0e35a 258
-cities+artifacts 19 0659048a9ee68aa1 359
+cities+artifacts 19 abbe15dc0e9f615f 285
 cities+artifacts 20 7d9ecaca13655fa6 215
 cities+artifacts 21 370f77e093dfebe0 226
 cities+artifacts 22 c41eeae550794612 248
 cities+artifacts 23 2b6271c0d4c26242 277
 cities+artifacts 24 ca63a4e4d1889a7a 207
-# cities+artifacts Witness { figure_reactions: 0, city_draws: 274, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 481, seizures: 74, rotations: 462, museum_claims: 34, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# cities+artifacts Witness { figure_reactions: 0, city_draws: 277, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 473, seizures: 72, rotations: 453, museum_claims: 31, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 figures+cities+artifacts 0 c688ea1c400409d3 192
 figures+cities+artifacts 1 58ab027992b94157 190
 figures+cities+artifacts 2 e31e29a341cbecba 123
@@ -291,14 +291,14 @@ figures+cities+artifacts 3 6d45a2ac0466739c 249
 figures+cities+artifacts 4 b64326cda7b0ebb7 249
 figures+cities+artifacts 5 5f2d163b486670c2 319
 figures+cities+artifacts 6 f581b9e580dfe152 69
-figures+cities+artifacts 7 f86ce590b27bbef0 270
+figures+cities+artifacts 7 175a0ed46461baf4 148
 figures+cities+artifacts 8 78fbe5042bc2540e 232
 figures+cities+artifacts 9 a48066c7a9484369 264
 figures+cities+artifacts 10 2e704aa51d67fbcb 230
 figures+cities+artifacts 11 c991591d4679fb5c 224
 figures+cities+artifacts 12 a2b237ddb132cdcd 175
 figures+cities+artifacts 13 5df5bce689844bfc 216
-figures+cities+artifacts 14 98dd39d8e16cb8bd 230
+figures+cities+artifacts 14 57303bd89eaa97dd 191
 figures+cities+artifacts 15 122219b9b212e0c6 243
 figures+cities+artifacts 16 eaa2c5b280df1f3a 109
 figures+cities+artifacts 17 b29c8eb96fafd957 264
@@ -309,7 +309,7 @@ figures+cities+artifacts 21 402c836a3e110e7c 68
 figures+cities+artifacts 22 536ed9063b2b6f10 219
 figures+cities+artifacts 23 dc10acfe345b2b78 313
 figures+cities+artifacts 24 d47c1ce360b85411 280
-# figures+cities+artifacts Witness { figure_reactions: 505, city_draws: 268, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 16, digs: 471, seizures: 65, rotations: 450, museum_claims: 26, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# figures+cities+artifacts Witness { figure_reactions: 447, city_draws: 253, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 17, digs: 454, seizures: 63, rotations: 433, museum_claims: 26, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 echoes+artifacts 0 c4241dbcf82859b1 218
 echoes+artifacts 1 31e48dd94803bcdb 139
 echoes+artifacts 2 37a918255f9cbd9b 214
@@ -317,14 +317,14 @@ echoes+artifacts 3 34e3367e4c92e115 309
 echoes+artifacts 4 56ef6e4b76cef170 296
 echoes+artifacts 5 73e468863af9442b 168
 echoes+artifacts 6 9bdeb5ae8c39ac09 288
-echoes+artifacts 7 00987ab29a84d5f6 326
+echoes+artifacts 7 5da4da81c2435621 240
 echoes+artifacts 8 92ea630adef627e4 276
 echoes+artifacts 9 1b6a6704f3af64a9 338
 echoes+artifacts 10 4dd755bbe3ea297d 246
 echoes+artifacts 11 6fd2fc324903bcd9 213
 echoes+artifacts 12 b1e3ce3fe3b9664d 339
 echoes+artifacts 13 57c787b03eabaf80 312
-echoes+artifacts 14 ed5325c9920e3f08 318
+echoes+artifacts 14 b7d268f3f28e027b 388
 echoes+artifacts 15 80c1487de95bed8e 339
 echoes+artifacts 16 d40498ddb4c4f59b 349
 echoes+artifacts 17 ce09bc90fbfd247f 250
@@ -335,7 +335,7 @@ echoes+artifacts 21 0a585fd6ca2a3e9f 295
 echoes+artifacts 22 23e3f468dfb15804 264
 echoes+artifacts 23 4e06fe3acad64545 308
 echoes+artifacts 24 8b64b889ca3f92a3 339
-# echoes+artifacts Witness { figure_reactions: 0, city_draws: 0, echo_draws: 1594, forecast_moves: 256, promotions: 180, top_echo_dogmas: 296, artifact_draws: 33, digs: 528, seizures: 79, rotations: 510, museum_claims: 30, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# echoes+artifacts Witness { figure_reactions: 0, city_draws: 0, echo_draws: 1585, forecast_moves: 245, promotions: 171, top_echo_dogmas: 285, artifact_draws: 34, digs: 527, seizures: 78, rotations: 507, museum_claims: 30, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 figures+echoes+artifacts 0 452bdb5ed9e6d331 275
 figures+echoes+artifacts 1 1a46622e669380dc 290
 figures+echoes+artifacts 2 4e0d3da513e6bac4 311
@@ -343,14 +343,14 @@ figures+echoes+artifacts 3 9f2229f1577842e4 359
 figures+echoes+artifacts 4 9588ac77b54d07f6 345
 figures+echoes+artifacts 5 b07f72cb73aca14a 320
 figures+echoes+artifacts 6 db0b9e96b87e69b1 234
-figures+echoes+artifacts 7 74e6e3d931916dcc 376
+figures+echoes+artifacts 7 f5b1bb9bc827167c 374
 figures+echoes+artifacts 8 72fa83b376a1a7af 226
 figures+echoes+artifacts 9 0e3ab97c9abd6ef0 408
 figures+echoes+artifacts 10 84e60c562567b6c8 275
 figures+echoes+artifacts 11 ed373340f0bf9ff7 248
 figures+echoes+artifacts 12 0ff0ab275481f160 224
 figures+echoes+artifacts 13 b1a1f074d35d4eab 448
-figures+echoes+artifacts 14 2d58e6ed9c39c46d 208
+figures+echoes+artifacts 14 d1fb63ced20d1d7d 252
 figures+echoes+artifacts 15 f73b1f797f6a23c7 255
 figures+echoes+artifacts 16 d46f074587ca9853 185
 figures+echoes+artifacts 17 9892bf8edacb3396 191
@@ -358,10 +358,10 @@ figures+echoes+artifacts 18 1162c2b0301eab1f 82
 figures+echoes+artifacts 19 6d98be904c9044a7 331
 figures+echoes+artifacts 20 5cffd2bdc3c631fa 328
 figures+echoes+artifacts 21 228bf2f0790d7796 329
-figures+echoes+artifacts 22 b8f3873a04879254 196
+figures+echoes+artifacts 22 734ae7f026d6bab2 262
 figures+echoes+artifacts 23 7c7de5d0cfe1a9eb 459
 figures+echoes+artifacts 24 58e225698aa54874 255
-# figures+echoes+artifacts Witness { figure_reactions: 770, city_draws: 0, echo_draws: 1263, forecast_moves: 196, promotions: 126, top_echo_dogmas: 314, artifact_draws: 16, digs: 534, seizures: 70, rotations: 514, museum_claims: 35, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# figures+echoes+artifacts Witness { figure_reactions: 781, city_draws: 0, echo_draws: 1291, forecast_moves: 216, promotions: 143, top_echo_dogmas: 321, artifact_draws: 18, digs: 529, seizures: 74, rotations: 509, museum_claims: 34, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 cities+echoes+artifacts 0 02244e132841ed7d 303
 cities+echoes+artifacts 1 ecca0046f3cb5e9a 303
 cities+echoes+artifacts 2 3646324e7f40c626 330
@@ -377,7 +377,7 @@ cities+echoes+artifacts 11 c58112cf56987864 275
 cities+echoes+artifacts 12 9545b424af57697c 187
 cities+echoes+artifacts 13 d101432cb53461d3 286
 cities+echoes+artifacts 14 5b038b52fbf62684 274
-cities+echoes+artifacts 15 9f9c895428003327 341
+cities+echoes+artifacts 15 568d15f13e6ee08f 235
 cities+echoes+artifacts 16 f38789930a54f71e 267
 cities+echoes+artifacts 17 3bbf3cfe021bd27b 186
 cities+echoes+artifacts 18 fe41aa0831b94561 217
@@ -387,7 +387,7 @@ cities+echoes+artifacts 21 faffa8567e933801 245
 cities+echoes+artifacts 22 c64a054d14da4beb 299
 cities+echoes+artifacts 23 0956816d9a7ca033 291
 cities+echoes+artifacts 24 c7fb031b9ab083bd 261
-# cities+echoes+artifacts Witness { figure_reactions: 0, city_draws: 313, echo_draws: 1354, forecast_moves: 224, promotions: 146, top_echo_dogmas: 258, artifact_draws: 15, digs: 531, seizures: 91, rotations: 512, museum_claims: 37, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# cities+echoes+artifacts Witness { figure_reactions: 0, city_draws: 309, echo_draws: 1355, forecast_moves: 228, promotions: 148, top_echo_dogmas: 262, artifact_draws: 15, digs: 521, seizures: 90, rotations: 501, museum_claims: 37, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 figures+cities+echoes+artifacts 0 54b39d8c184f7524 250
 figures+cities+echoes+artifacts 1 49d72a5b03479aec 308
 figures+cities+echoes+artifacts 2 b3eaaa475d9a8e01 315
@@ -405,7 +405,7 @@ figures+cities+echoes+artifacts 13 3d384cb0217e4a2f 312
 figures+cities+echoes+artifacts 14 d73cee10e76c009f 215
 figures+cities+echoes+artifacts 15 b2741b8b79451c40 232
 figures+cities+echoes+artifacts 16 abd5c929e400cd7f 187
-figures+cities+echoes+artifacts 17 e8467d5533ee0750 240
+figures+cities+echoes+artifacts 17 d4123b8d1234bf51 439
 figures+cities+echoes+artifacts 18 737fd051276c0bdd 199
 figures+cities+echoes+artifacts 19 5c4a37b5a8be4057 338
 figures+cities+echoes+artifacts 20 8c02d8b69e10fcec 209
@@ -413,7 +413,7 @@ figures+cities+echoes+artifacts 21 15933225630b3177 174
 figures+cities+echoes+artifacts 22 94ba6b02728f1bc1 270
 figures+cities+echoes+artifacts 23 51140b63df8749d0 276
 figures+cities+echoes+artifacts 24 859b5503cd8d5cf5 225
-# figures+cities+echoes+artifacts Witness { figure_reactions: 1254, city_draws: 308, echo_draws: 1271, forecast_moves: 191, promotions: 128, top_echo_dogmas: 191, artifact_draws: 20, digs: 538, seizures: 88, rotations: 513, museum_claims: 37, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
+# figures+cities+echoes+artifacts Witness { figure_reactions: 1249, city_draws: 317, echo_draws: 1296, forecast_moves: 195, promotions: 132, top_echo_dogmas: 194, artifact_draws: 20, digs: 549, seizures: 88, rotations: 526, museum_claims: 39, unseen_draws: 0, safeguards: 0, secrets_out: 0, unseen_claims: 0, flips: 0 }
 unseen 0 598a6633d432f460 364
 unseen 1 227be61e62e9d4ad 276
 unseen 2 2257275f4e445e16 311
@@ -626,54 +626,54 @@ artifacts+unseen 0 db6882924b3528f8 239
 artifacts+unseen 1 b995958944c9de51 480
 artifacts+unseen 2 d03594222ccb733f 315
 artifacts+unseen 3 c87beefabe6fe414 460
-artifacts+unseen 4 7ff94204d84e60d0 309
-artifacts+unseen 5 a59d39ff73c103bc 239
+artifacts+unseen 4 7e46682055adb9f0 377
+artifacts+unseen 5 9024186b9bbefde1 298
 artifacts+unseen 6 432345dd06130aef 232
-artifacts+unseen 7 afc6c85a0568c420 236
+artifacts+unseen 7 a691484ad91d3e21 282
 artifacts+unseen 8 438d622473aea0d8 290
 artifacts+unseen 9 e14d2f261ce737ff 297
 artifacts+unseen 10 6d7331ac606883ac 375
 artifacts+unseen 11 e540c8a94087fbe9 385
 artifacts+unseen 12 e83918962075b4c7 301
-artifacts+unseen 13 5f0193adf3fbdf93 556
-artifacts+unseen 14 cc56e1f72cdf67ad 265
+artifacts+unseen 13 ebc8e3e654ad5986 515
+artifacts+unseen 14 ada205de98bdcf32 336
 artifacts+unseen 15 f6500e47e8c85506 227
 artifacts+unseen 16 eeddfa5b93beeecc 446
 artifacts+unseen 17 2fde91e38cc22d45 90
 artifacts+unseen 18 d4a144cb8fe28bba 409
 artifacts+unseen 19 a0637329e2c9c5c5 331
-artifacts+unseen 20 a3beb2d88d6ea45d 298
+artifacts+unseen 20 e793588ee24807c2 291
 artifacts+unseen 21 61c751c657be5a58 245
-artifacts+unseen 22 936b85e62f7562c6 508
+artifacts+unseen 22 aa97ca1deac2e508 288
 artifacts+unseen 23 83fdf0718291bd17 301
 artifacts+unseen 24 803db9c4ff679f04 332
-# artifacts+unseen Witness { figure_reactions: 0, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 29, digs: 624, seizures: 80, rotations: 604, museum_claims: 42, unseen_draws: 1786, safeguards: 93, secrets_out: 68, unseen_claims: 26, flips: 0 }
+# artifacts+unseen Witness { figure_reactions: 0, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 24, digs: 653, seizures: 80, rotations: 631, museum_claims: 47, unseen_draws: 1816, safeguards: 93, secrets_out: 63, unseen_claims: 22, flips: 0 }
 figures+artifacts+unseen 0 bdea69210e76b89c 381
 figures+artifacts+unseen 1 09429fb1a9852874 425
 figures+artifacts+unseen 2 823a9f264f3cc5d9 333
 figures+artifacts+unseen 3 d374e329eb69e1ed 429
 figures+artifacts+unseen 4 a9ac3ff9a1b826fa 293
-figures+artifacts+unseen 5 9df881154ef6be19 330
+figures+artifacts+unseen 5 181c7ca017ef9fc8 182
 figures+artifacts+unseen 6 f5d24be45864f47d 392
-figures+artifacts+unseen 7 0877e92a3a8ad03e 167
+figures+artifacts+unseen 7 79a3f30926633b41 254
 figures+artifacts+unseen 8 58a1c12354d29554 373
 figures+artifacts+unseen 9 53464027763fee1c 201
 figures+artifacts+unseen 10 aeac9465f6d58bcf 409
 figures+artifacts+unseen 11 2aa5f1505b4c1513 369
 figures+artifacts+unseen 12 da6f41a0c49bfbbd 357
 figures+artifacts+unseen 13 fe2143e326bb1b16 438
-figures+artifacts+unseen 14 3ffc6e2886e41ca6 191
+figures+artifacts+unseen 14 397f9311659cfabd 290
 figures+artifacts+unseen 15 7e73fdbce576aa17 63
-figures+artifacts+unseen 16 cf301a02fea5f2f6 424
-figures+artifacts+unseen 17 76285aa869e336b3 398
+figures+artifacts+unseen 16 6bc4c13d7cec0e80 380
+figures+artifacts+unseen 17 d460732070a2bff4 167
 figures+artifacts+unseen 18 48bb67426df1f8f2 291
 figures+artifacts+unseen 19 c47814e8e222afcd 311
 figures+artifacts+unseen 20 e27335e5319cf468 251
 figures+artifacts+unseen 21 04f16cb9169b2ee7 105
-figures+artifacts+unseen 22 5eea96f3c7b1bc63 273
+figures+artifacts+unseen 22 183d0bb511d26d94 463
 figures+artifacts+unseen 23 a5948777e97194c5 354
 figures+artifacts+unseen 24 eeb6fe5e2b98ee48 368
-# figures+artifacts+unseen Witness { figure_reactions: 1190, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 20, digs: 613, seizures: 103, rotations: 590, museum_claims: 37, unseen_draws: 1458, safeguards: 77, secrets_out: 51, unseen_claims: 23, flips: 0 }
+# figures+artifacts+unseen Witness { figure_reactions: 1108, city_draws: 0, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 16, digs: 623, seizures: 98, rotations: 603, museum_claims: 39, unseen_draws: 1460, safeguards: 70, secrets_out: 47, unseen_claims: 25, flips: 1 }
 cities+artifacts+unseen 0 4bd1ed976dfeeb4e 337
 cities+artifacts+unseen 1 0dab1565fb518795 133
 cities+artifacts+unseen 2 8fc432a8715957fc 294
@@ -685,21 +685,21 @@ cities+artifacts+unseen 7 6cf5b292ae58de17 464
 cities+artifacts+unseen 8 55f232b6c299faf2 377
 cities+artifacts+unseen 9 40fab403e78c40a1 229
 cities+artifacts+unseen 10 93f5f192e9c9cfd4 378
-cities+artifacts+unseen 11 724d40c51942d1ba 212
+cities+artifacts+unseen 11 e284128d013e1cd5 377
 cities+artifacts+unseen 12 913163c097e22370 281
 cities+artifacts+unseen 13 8c0437eb4798e24a 239
 cities+artifacts+unseen 14 8333379827b08278 337
 cities+artifacts+unseen 15 ad5562dd000b4934 319
 cities+artifacts+unseen 16 353718e4e42df918 249
 cities+artifacts+unseen 17 3af8fdd124abbf31 320
-cities+artifacts+unseen 18 c9f049becc731bf5 219
+cities+artifacts+unseen 18 e4b71485c8e6d4a9 331
 cities+artifacts+unseen 19 4db705b15ed9d584 373
 cities+artifacts+unseen 20 fbcee4a84d570963 199
 cities+artifacts+unseen 21 ffb9c52702c05911 284
-cities+artifacts+unseen 22 6894a04a69684c83 285
+cities+artifacts+unseen 22 5e34b82dace0aff7 343
 cities+artifacts+unseen 23 c48f7303441fd838 294
 cities+artifacts+unseen 24 eb3a378d3f1af9d0 340
-# cities+artifacts+unseen Witness { figure_reactions: 0, city_draws: 347, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 8, digs: 592, seizures: 89, rotations: 575, museum_claims: 56, unseen_draws: 1413, safeguards: 67, secrets_out: 32, unseen_claims: 21, flips: 0 }
+# cities+artifacts+unseen Witness { figure_reactions: 0, city_draws: 367, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 630, seizures: 92, rotations: 615, museum_claims: 63, unseen_draws: 1470, safeguards: 71, secrets_out: 33, unseen_claims: 22, flips: 0 }
 figures+cities+artifacts+unseen 0 ea92ae1162805bb4 307
 figures+cities+artifacts+unseen 1 98e791ad9f464849 378
 figures+cities+artifacts+unseen 2 09399abf215aca00 109
@@ -718,14 +718,14 @@ figures+cities+artifacts+unseen 14 0cb9ac4fdf98cebb 340
 figures+cities+artifacts+unseen 15 56dd712295077066 81
 figures+cities+artifacts+unseen 16 1fcd6b410dc33a53 211
 figures+cities+artifacts+unseen 17 121431737988d3af 200
-figures+cities+artifacts+unseen 18 62552a4bd97a30b0 244
+figures+cities+artifacts+unseen 18 f2a570e46ad8e88d 408
 figures+cities+artifacts+unseen 19 9f118e51ca5e462d 188
 figures+cities+artifacts+unseen 20 aa36e8e06fddda5e 260
 figures+cities+artifacts+unseen 21 5147fa6eaed27f6b 286
 figures+cities+artifacts+unseen 22 f0d1dbf0aed0ab2f 316
 figures+cities+artifacts+unseen 23 8dc7be5955b06d55 231
-figures+cities+artifacts+unseen 24 7ac2383ec557b014 352
-# figures+cities+artifacts+unseen Witness { figure_reactions: 415, city_draws: 286, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 9, digs: 537, seizures: 95, rotations: 509, museum_claims: 41, unseen_draws: 1094, safeguards: 46, secrets_out: 34, unseen_claims: 26, flips: 0 }
+figures+cities+artifacts+unseen 24 55a331fa145fed46 383
+# figures+cities+artifacts+unseen Witness { figure_reactions: 454, city_draws: 303, echo_draws: 0, forecast_moves: 0, promotions: 0, top_echo_dogmas: 0, artifact_draws: 10, digs: 554, seizures: 99, rotations: 525, museum_claims: 44, unseen_draws: 1133, safeguards: 50, secrets_out: 38, unseen_claims: 25, flips: 0 }
 echoes+artifacts+unseen 0 9a20fbd55019f24c 380
 echoes+artifacts+unseen 1 844b1550d42b422d 316
 echoes+artifacts+unseen 2 ba490cbc79abec89 96
@@ -739,7 +739,7 @@ echoes+artifacts+unseen 9 50ad818d44521aea 424
 echoes+artifacts+unseen 10 ae472c9e5e5c713e 364
 echoes+artifacts+unseen 11 96799c9b87fd7f57 287
 echoes+artifacts+unseen 12 f461980ee104973c 281
-echoes+artifacts+unseen 13 043796123cfeb583 306
+echoes+artifacts+unseen 13 7954efb1ae3bef34 116
 echoes+artifacts+unseen 14 88b7dac646faa3f5 396
 echoes+artifacts+unseen 15 87da09ea71d92b63 394
 echoes+artifacts+unseen 16 bf821a03f668851a 350
@@ -748,10 +748,10 @@ echoes+artifacts+unseen 18 a652752b6a0d00cc 326
 echoes+artifacts+unseen 19 b1ea9b8095aa8ae3 353
 echoes+artifacts+unseen 20 cb6078786e14f2f8 198
 echoes+artifacts+unseen 21 8ca3e4ee3fb97322 317
-echoes+artifacts+unseen 22 be6816f8a464c0e2 116
+echoes+artifacts+unseen 22 79f5eb92fdf50346 419
 echoes+artifacts+unseen 23 2997fdd5128e7e95 483
 echoes+artifacts+unseen 24 34bbe9e72b04d903 386
-# echoes+artifacts+unseen Witness { figure_reactions: 0, city_draws: 0, echo_draws: 1691, forecast_moves: 292, promotions: 187, top_echo_dogmas: 308, artifact_draws: 23, digs: 590, seizures: 75, rotations: 569, museum_claims: 45, unseen_draws: 1107, safeguards: 52, secrets_out: 41, unseen_claims: 29, flips: 0 }
+# echoes+artifacts+unseen Witness { figure_reactions: 0, city_draws: 0, echo_draws: 1707, forecast_moves: 285, promotions: 176, top_echo_dogmas: 311, artifact_draws: 23, digs: 599, seizures: 75, rotations: 578, museum_claims: 47, unseen_draws: 1121, safeguards: 52, secrets_out: 42, unseen_claims: 30, flips: 0 }
 figures+echoes+artifacts+unseen 0 a697f12a2f1e355e 173
 figures+echoes+artifacts+unseen 1 f0d337d797e6ce94 255
 figures+echoes+artifacts+unseen 2 bd987ab574b9c46e 333
@@ -767,7 +767,7 @@ figures+echoes+artifacts+unseen 11 1cd218525e600034 253
 figures+echoes+artifacts+unseen 12 664a589e3a0a05d8 311
 figures+echoes+artifacts+unseen 13 b4ec63ce41f37907 377
 figures+echoes+artifacts+unseen 14 0e273bda4ecda988 321
-figures+echoes+artifacts+unseen 15 6b41aadea3818492 301
+figures+echoes+artifacts+unseen 15 094132a99fcdfadf 338
 figures+echoes+artifacts+unseen 16 8949b52731475702 391
 figures+echoes+artifacts+unseen 17 7e87c5b6a1ad33eb 296
 figures+echoes+artifacts+unseen 18 178ca2e0f565a4ce 399
@@ -777,7 +777,7 @@ figures+echoes+artifacts+unseen 21 77ea8f1be9075685 60
 figures+echoes+artifacts+unseen 22 3302a1e1e6b83b77 299
 figures+echoes+artifacts+unseen 23 cfedbd02eecc7705 272
 figures+echoes+artifacts+unseen 24 c539fff5df10ef5b 280
-# figures+echoes+artifacts+unseen Witness { figure_reactions: 910, city_draws: 0, echo_draws: 1196, forecast_moves: 216, promotions: 133, top_echo_dogmas: 268, artifact_draws: 16, digs: 483, seizures: 85, rotations: 465, museum_claims: 29, unseen_draws: 848, safeguards: 46, secrets_out: 34, unseen_claims: 19, flips: 0 }
+# figures+echoes+artifacts+unseen Witness { figure_reactions: 911, city_draws: 0, echo_draws: 1186, forecast_moves: 222, promotions: 142, top_echo_dogmas: 268, artifact_draws: 16, digs: 487, seizures: 85, rotations: 469, museum_claims: 29, unseen_draws: 846, safeguards: 46, secrets_out: 34, unseen_claims: 20, flips: 0 }
 cities+echoes+artifacts+unseen 0 089a865a8fcd0f53 310
 cities+echoes+artifacts+unseen 1 cfcd3c9ff01bde86 176
 cities+echoes+artifacts+unseen 2 a83f9e6aa8a7ae4d 272
@@ -789,9 +789,9 @@ cities+echoes+artifacts+unseen 7 e6fafd2507963ae1 420
 cities+echoes+artifacts+unseen 8 6ea7b02aa1794fb3 77
 cities+echoes+artifacts+unseen 9 b5415a04dc98a457 26
 cities+echoes+artifacts+unseen 10 1f4c7e6bbe1b461b 244
-cities+echoes+artifacts+unseen 11 5ff0b53eff5adcd8 262
+cities+echoes+artifacts+unseen 11 0a591f54a9f3e667 204
 cities+echoes+artifacts+unseen 12 20b79af09ba63b8d 324
-cities+echoes+artifacts+unseen 13 9c53cdd5823b7ce8 277
+cities+echoes+artifacts+unseen 13 80463686b122ee1c 295
 cities+echoes+artifacts+unseen 14 4006d8a8650cdb49 254
 cities+echoes+artifacts+unseen 15 fd1e3a29fcae0a4e 411
 cities+echoes+artifacts+unseen 16 2da3f8f6f9eba9c8 343
@@ -803,19 +803,19 @@ cities+echoes+artifacts+unseen 21 17c59d31550ac912 363
 cities+echoes+artifacts+unseen 22 858c1b88dd78b7cc 88
 cities+echoes+artifacts+unseen 23 9af3532594f11e31 431
 cities+echoes+artifacts+unseen 24 e9778f6b79540fd6 231
-# cities+echoes+artifacts+unseen Witness { figure_reactions: 0, city_draws: 353, echo_draws: 1287, forecast_moves: 228, promotions: 166, top_echo_dogmas: 262, artifact_draws: 10, digs: 563, seizures: 80, rotations: 544, museum_claims: 51, unseen_draws: 910, safeguards: 39, secrets_out: 25, unseen_claims: 24, flips: 0 }
+# cities+echoes+artifacts+unseen Witness { figure_reactions: 0, city_draws: 358, echo_draws: 1312, forecast_moves: 231, promotions: 167, top_echo_dogmas: 244, artifact_draws: 15, digs: 555, seizures: 81, rotations: 537, museum_claims: 47, unseen_draws: 899, safeguards: 40, secrets_out: 25, unseen_claims: 26, flips: 0 }
 figures+cities+echoes+artifacts+unseen 0 b94e4f1885d97ca1 382
 figures+cities+echoes+artifacts+unseen 1 46946e6fabde951d 376
 figures+cities+echoes+artifacts+unseen 2 960be192259ec48f 272
 figures+cities+echoes+artifacts+unseen 3 e057caf0d1678614 398
 figures+cities+echoes+artifacts+unseen 4 5a56caf40474375a 423
 figures+cities+echoes+artifacts+unseen 5 9508120cfa0f5585 448
-figures+cities+echoes+artifacts+unseen 6 8830f75dce920874 342
+figures+cities+echoes+artifacts+unseen 6 4862eef3df6f94da 362
 figures+cities+echoes+artifacts+unseen 7 7248362edc88b4ee 340
 figures+cities+echoes+artifacts+unseen 8 2f8b5b6e67b56d9a 256
 figures+cities+echoes+artifacts+unseen 9 551dacb3224af73c 287
-figures+cities+echoes+artifacts+unseen 10 ccd79228ae2f886d 355
-figures+cities+echoes+artifacts+unseen 11 e1e8f7f70375f939 328
+figures+cities+echoes+artifacts+unseen 10 ae2137b541b13b06 342
+figures+cities+echoes+artifacts+unseen 11 3ef8cd1a8aefe017 257
 figures+cities+echoes+artifacts+unseen 12 c623f7c7be5d5ed3 347
 figures+cities+echoes+artifacts+unseen 13 548ef9f6aa082939 412
 figures+cities+echoes+artifacts+unseen 14 0a77c88062e8a77b 166
@@ -823,10 +823,10 @@ figures+cities+echoes+artifacts+unseen 15 64b3eeea0b1d82e1 115
 figures+cities+echoes+artifacts+unseen 16 14b81e98c7314226 356
 figures+cities+echoes+artifacts+unseen 17 79047cce340fb037 318
 figures+cities+echoes+artifacts+unseen 18 6bdbcd151d100656 299
-figures+cities+echoes+artifacts+unseen 19 917ff9012651facc 279
+figures+cities+echoes+artifacts+unseen 19 fbdff10eab78fc02 325
 figures+cities+echoes+artifacts+unseen 20 0bdb70c3f02990f5 362
 figures+cities+echoes+artifacts+unseen 21 de2eb0cc3ca2ba75 243
 figures+cities+echoes+artifacts+unseen 22 724e032663cc88ba 399
 figures+cities+echoes+artifacts+unseen 23 f66f6e43c6a39940 319
 figures+cities+echoes+artifacts+unseen 24 ae4a7d154dbc8321 274
-# figures+cities+echoes+artifacts+unseen Witness { figure_reactions: 859, city_draws: 366, echo_draws: 1365, forecast_moves: 253, promotions: 167, top_echo_dogmas: 252, artifact_draws: 17, digs: 639, seizures: 101, rotations: 604, museum_claims: 48, unseen_draws: 857, safeguards: 41, secrets_out: 28, unseen_claims: 27, flips: 0 }
+# figures+cities+echoes+artifacts+unseen Witness { figure_reactions: 830, city_draws: 365, echo_draws: 1367, forecast_moves: 255, promotions: 162, top_echo_dogmas: 272, artifact_draws: 19, digs: 650, seizures: 95, rotations: 616, museum_claims: 48, unseen_draws: 866, safeguards: 40, secrets_out: 31, unseen_claims: 28, flips: 0 }

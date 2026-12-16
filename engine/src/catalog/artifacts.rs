@@ -168,6 +168,9 @@ const LURGAN_CANOE: &[(EffectKind, Program)] = &[(
 const XIANRENDONG_SHARDS: &[(EffectKind, Program)] = &[(
     N,
     &[
+        if_(&Compare(Count(&HAND), Cmp::AtMost, Const(3)), 2),
+        reveal_all(HAND).keep(SHOWN),
+        Instruction::Jump(2),
         for_each(Domain::Times(Const(3)), Order::Printed, None, 1),
         reveal(filtered(&HAND, &[Lacks(InSlot(SHOWN))])).add(SHOWN),
         score(SHOWN_IN_HAND)

@@ -300,6 +300,31 @@ fn lurgan_canoe_scores_the_covered_cards_of_the_melded_color_and_repeats() {
 }
 
 #[test]
+fn xianrendong_shards_reveals_and_scores_a_two_card_hand_without_decisions() {
+    let mut f = Fixture::default();
+    let shards = f.card("A006", board(A, Color::Yellow));
+    let first = f.plain(Color::Red, 2, HAND_A, &[]);
+    let second = f.plain(Color::Red, 3, HAND_A, &[]);
+    for _ in 0..3 {
+        f.plain(Color::Purple, 1, base_deck(1), &[]);
+    }
+    let mut game = f.game(Expansions::ARTIFACTS);
+    dogma(&mut game, shards);
+    let mut events = Vec::new();
+    assert_eq!(
+        settle(&mut game, &mut events),
+        Status::Complete(ReturnValue::Unit)
+    );
+    let mut shown = revealed(&events);
+    shown.sort();
+    assert_eq!(shown, [first, second]);
+    let mut scored = game.position().cards(SCORE_A).to_vec();
+    scored.sort();
+    assert_eq!(scored, [first, second]);
+    assert_eq!(game.position().cards(HAND_A).len(), 3);
+}
+
+#[test]
 fn xianrendong_shards_reveals_three_scores_two_tucks_one_and_rewards_a_same_color_pair() {
     for same in [true, false] {
         let mut f = Fixture::default();
@@ -313,10 +338,7 @@ fn xianrendong_shards_reveals_three_scores_two_tucks_one_and_rewards_a_same_colo
         let mut game = f.game(Expansions::ARTIFACTS);
         dogma(&mut game, shards);
         let (status, events) = play(&mut game, |decision| {
-            // Score r1 and r2 whenever offered; reveal in any order.
-            option_moving(decision, r1)
-                .or_else(|| option_moving(decision, r2))
-                .or(Some(0))
+            option_moving(decision, r1).or_else(|| option_moving(decision, r2))
         });
         assert_eq!(status, Status::Complete(ReturnValue::Unit), "{same}");
         let reveals = events
