@@ -137,6 +137,26 @@ fn seeded_snapshots_match_native_piles_options_counts_and_clock() {
                                 );
                                 if let Some(d) = &v.decision {
                                     assert_eq!(Some(player(d.player)), m.to_move());
+                                    let steps = option_steps(&m);
+                                    assert_eq!(
+                                        d.draw,
+                                        steps.iter().position(|s| *s == Step::Action(Action::Draw))
+                                    );
+                                    if viewer == d.player {
+                                        let direct =
+                                            d.options.iter().enumerate().all(|(i, option)| {
+                                                d.draw == Some(i)
+                                                    || option.card.is_some()
+                                                    || v.supply
+                                                        .achievements
+                                                        .iter()
+                                                        .any(|a| a.option == Some(i))
+                                            });
+                                        assert_eq!(
+                                            d.direct_only,
+                                            matches!(m.prompt(), Prompt::Turn { .. }) && direct
+                                        );
+                                    }
                                     assert!(
                                         d.options
                                             .iter()

@@ -902,6 +902,16 @@ fn decision(m: &Match, viewer: usize) -> Option<DecisionView> {
             Some(DecisionView {
                 player: index(*p),
                 prompt: vec![strong("Choose an action")],
+                draw: actions.iter().position(|a| matches!(a, Action::Draw)),
+                direct_only: actions.iter().all(|a| match a {
+                    Action::Draw | Action::Meld { .. } | Action::Dogma { .. } => true,
+                    Action::Achieve { card } => m
+                        .game()
+                        .position()
+                        .cards(Zone::AvailableAchievements)
+                        .contains(card),
+                    Action::Decree => false,
+                }),
                 options: actions.iter().map(|&a| options.action(a, *p)).collect(),
             })
         }
@@ -970,6 +980,8 @@ fn effect_decision(
     DecisionView {
         player: index(d.player),
         prompt,
+        draw: None,
+        direct_only: false,
         options: d
             .options
             .iter()

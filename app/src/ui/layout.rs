@@ -2,6 +2,14 @@
 //! A pinch changes only the camera, never the number or positions of cards.
 use super::{CARD_H, CARD_W, H, HAND_GAP, MAIN_X, OPP_Y, Rect, STRIP_GAP, Vec2, W, vec2};
 
+const MOBILE_GAP: f32 = 24.;
+const SIDE_GAP: f32 = 10.;
+const BADGE_W: f32 = 34.;
+pub(super) const DECK_TAB_H: f32 = 34.;
+const SUPPLY_H: f32 = 100.;
+const SUMMARY_H: f32 = 80.;
+const SUMMARY_GAP: f32 = 4.;
+const MOBILE_MIN_LOG: f32 = 64.;
 const STRIP_H: f32 = STRIP_GAP + 18.;
 const ROW_GAP: f32 = STRIP_H + 8.;
 const CONTROLS_H: f32 = 6. + 158. + 8.;
@@ -16,22 +24,28 @@ pub(super) struct HandGrid {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
     pub size: Vec2,
+    pub opp_y: f32,
     pub middle: Rect,
     pub own_y: f32,
     pub hand: Rect,
     pub choices: Rect,
-    pub comparison: Rect,
+    /// Narrow screens put the comparison icons directly in each player row.
+    pub comparison: Option<Rect>,
     pub tabs: Rect,
     pub log: Rect,
     pub popup: Rect,
+    pub side_badges: bool,
     board_h: f32,
     wrapped: bool,
 }
 
 impl Layout {
     /// Use window points so a high-DPI display gets the same arrangement.
-    pub fn new(window: Vec2) -> Self {
+    pub fn new(window: Vec2, deck_sets: usize) -> Self {
         let aspect = (window.x / window.y.max(1.)).clamp(0.4, 4.);
+        if window.x < 1024. || window.y < 600. {
+            return Self::mobile_table(window, aspect, deck_sets);
+        }
         // A full-width supply needs 1416 units even with every expansion.
         // Move the sidebar down beside the hand on smaller or taller screens.
         let compact = aspect < 1.7 || (window.x < 1500. && aspect < 1.88);
@@ -104,23 +118,214 @@ impl Layout {
         let log = Rect::new(tabs.x, log_y, tabs.w, h - 8. - log_y);
         Self {
             size: vec2(w, h),
+            opp_y: OPP_Y,
+            side_badges: false,
             middle,
             own_y,
             board_h,
             wrapped,
             hand,
             choices,
-            comparison,
+            comparison: Some(comparison),
             tabs,
             log,
             popup: Rect::new(8., 46., w - 16., choices.y - 52.),
         }
     }
 
-    /// In portrait, borrow space from the log only when it makes cards
-    /// larger. Keep the boards fixed, even as the hand gains or loses rows.
-    pub fn fit_hand(&mut self, count: usize) -> HandGrid {
+    /// Start with one hand row. fit_hand allocates more once the hand is known.
+    /// The log opens from the bar on phones and also fits inline on tablets.
+    fn mobile_table(window: Vec2, aspect: f32, deck_sets: usize) -> Self {
+        let supply_h = SUPPLY_H + if deck_sets > 1 { DECK_TAB_H } else { 0. };
+        if aspect >= 1. {
+            return Self::landscape(aspect, supply_h);
+        }
+        let middle_h = supply_h + 2. * (SUMMARY_H + SUMMARY_GAP);
+        let w = (window.x * 1.15).max(548.).max(1024. * aspect);
+        let h = w / aspect;
+        let opp_y = 80.;
+        let width = w - 2. * MAIN_X;
+        let choices_h = 54.;
+        let room = h - opp_y - middle_h - 6. - choices_h - 6. - 8.;
+
+        // Three columns per board. On shorter phones, use the otherwise
+        // empty horizontal space beside each card for its stack controls.
+        let max_w = (width - 20.) / 3.;
+        let below = (room - 4. * MOBILE_GAP) / 5.;
+        let side_badges = below * CARD_W / CARD_H < max_w - BADGE_W;
+        let gap = if side_badges { SIDE_GAP } else { MOBILE_GAP };
+        let card_w = if side_badges { max_w - BADGE_W } else { max_w };
+        let board_h = ((room - 4. * gap) / 5.).min(card_w * CARD_H / CARD_W);
+        let span = 2. * (board_h + gap);
+        let middle = Rect::new(MAIN_X, opp_y + span, width, middle_h);
+        let own_y = middle.bottom() + 6.;
+        let hand_h = (room - 2. * span).min((width - 16. - 2. * HAND_GAP) / 3. * CARD_H / CARD_W);
+        let hand = Rect::new(MAIN_X, own_y + span, width, hand_h);
+        let choices = Rect::new(MAIN_X, hand.bottom() + 6., width, choices_h);
+        let popup = Rect::new(8., opp_y - 4., w - 16., choices.y - opp_y - 2.);
+        let tabs_y = choices.bottom() + 8.;
+        let log_h = h - tabs_y - 36. - 6. - 8.;
+        let (tabs, log) = if log_h >= MOBILE_MIN_LOG {
+            (
+                Rect::new(MAIN_X, tabs_y, width, 36.),
+                Rect::new(MAIN_X, tabs_y + 42., width, log_h),
+            )
+        } else {
+            (Rect::default(), Rect::default())
+        };
+        Self {
+            size: vec2(w, h),
+            opp_y,
+            middle,
+            own_y,
+            board_h,
+            side_badges,
+            wrapped: true,
+            hand,
+            choices,
+            comparison: None,
+            tabs,
+            log,
+            popup,
+        }
+    }
+
+    // Each board shares a row with its player summary. The supply needs
+    // more width than the summaries, so it sits beside the hand below them.
+    fn landscape(aspect: f32, supply_h: f32) -> Self {
+        let w = (590. * aspect).max(1172.);
+        let h = w / aspect;
+        let opp_y = 48.;
+        let hand_h = (h * 0.33).max(supply_h + 60.);
+        let hand_y = h - hand_h - 8.;
+        let span = (hand_y - opp_y) / 2.;
+        let own_y = opp_y + span;
+        let middle = Rect::new(w - MAIN_X - 510., hand_y, 510., supply_h);
+        let hand = Rect::new(MAIN_X, hand_y, middle.x - 2. * MAIN_X, hand_h);
+        let choices = Rect::new(middle.x, middle.bottom() + 6., middle.w, 54.);
+        Self {
+            size: vec2(w, h),
+            opp_y,
+            middle,
+            own_y,
+            hand,
+            choices,
+            comparison: None,
+            tabs: Rect::default(),
+            log: Rect::default(),
+            popup: Rect::new(MAIN_X, opp_y, w - 2. * MAIN_X, choices.y - opp_y - 6.),
+            side_badges: false,
+            board_h: span - MOBILE_GAP - 5.,
+            wrapped: false,
+        }
+    }
+
+    pub fn mobile_landscape(&self) -> bool {
+        self.mobile() && !self.wrapped
+    }
+
+    pub fn mobile_summary(&self, own: bool) -> Rect {
+        if self.mobile_landscape() {
+            let w = (self.size.x * 0.29).max(348.);
+            let y = if own { self.own_y } else { self.opp_y };
+            Rect::new(self.size.x - MAIN_X - w, y, w, self.own_y - self.opp_y - 7.)
+        } else {
+            let y = if own {
+                self.middle.bottom() - SUMMARY_H
+            } else {
+                self.middle.y
+            };
+            Rect::new(self.middle.x, y, self.middle.w, SUMMARY_H)
+        }
+    }
+
+    pub fn mobile_supply(&self) -> Rect {
+        let mut r = self.middle;
+        if self.wrapped {
+            r.y += SUMMARY_H + SUMMARY_GAP;
+            r.h -= 2. * (SUMMARY_H + SUMMARY_GAP);
+        }
+        r
+    }
+
+    pub fn mobile(&self) -> bool {
+        self.comparison.is_none()
+    }
+
+    /// Let large hands use a second row before scrolling. Prefer spare log
+    /// space, then the extra header row and a little height from each board.
+    pub fn fit_hand(&mut self, count: usize, compact_header: bool) -> HandGrid {
         let available = self.hand.w - 16. + HAND_GAP; // scrollbar
+        if self.mobile_landscape() {
+            // Keep two rows available without moving either board as cards are drawn.
+            let rows = if count > 5 { 2 } else { 1 };
+            let height = (self.hand.h + HAND_GAP) / rows as f32 - HAND_GAP;
+            let width = (height * CARD_W / CARD_H)
+                .min(available / count.clamp(1, 5) as f32 - HAND_GAP)
+                .min(194.);
+            return HandGrid {
+                rows,
+                columns: ((available + 0.005) / (width + HAND_GAP)).floor() as usize,
+                card: vec2(width, width * CARD_H / CARD_W),
+            };
+        }
+        if self.mobile() {
+            let max_h = self.hand.h;
+            let columns =
+                ((available + 0.005) / (max_h * CARD_W / CARD_H + HAND_GAP)).floor() as usize;
+            // If an extra row fits below the hand, borrow that space from
+            // the log before resorting to scrolling.
+            let spare = (self.log.h - MOBILE_MIN_LOG).max(0.);
+            let capacity = 1 + (spare / (max_h + HAND_GAP)).floor() as usize;
+            if count > columns && capacity == 1 {
+                let header = if compact_header { self.opp_y - 48. } else { 0. };
+                // Line up with the board for hands of up to six. For larger
+                // hands leave room for at least four cards per row.
+                let target = if count <= 6 { 3. } else { 4. };
+                let max_card_h = (available / target - HAND_GAP) * CARD_H / CARD_W;
+                // The full-width boards may have reached their width limit,
+                // leaving unused space below the compact action bar.
+                let below = if self.log.h == 0. {
+                    (self.size.y - self.choices.bottom() - 8.).max(0.)
+                } else {
+                    0.
+                };
+                let height =
+                    max_card_h.min((4. * self.board_h + max_h + header + below - HAND_GAP) / 6.);
+                let extra = (height * 2. + HAND_GAP - max_h).max(0.);
+                let saved = header.min(extra);
+                let shift = below.min(extra - saved);
+                let trim = (extra - saved - shift) / 4.;
+                self.opp_y -= saved;
+                self.middle.y -= saved + 2. * trim;
+                self.popup.y -= saved;
+                self.popup.h += saved + shift;
+                self.choices.y += shift;
+                self.board_h -= trim;
+                self.own_y -= saved + 2. * trim;
+                self.hand.y -= extra - shift;
+                self.hand.h += extra;
+                let card = vec2(height * CARD_W / CARD_H, height);
+                return HandGrid {
+                    rows: 2,
+                    columns: ((available + 0.005) / (card.x + HAND_GAP)).floor() as usize,
+                    card,
+                };
+            }
+            let rows = count.max(1).div_ceil(columns).min(capacity);
+            let extra = (max_h + HAND_GAP) * (rows - 1) as f32;
+            self.choices.y += extra;
+            self.popup.h += extra;
+            self.hand.h += extra;
+            self.tabs.y += extra;
+            self.log.y += extra;
+            self.log.h -= extra;
+            return HandGrid {
+                rows,
+                columns,
+                card: vec2(max_h * CARD_W / CARD_H, max_h),
+            };
+        }
         let columns = (available / (166. + HAND_GAP)).floor().max(1.) as usize;
         let portrait = self.size.y > self.size.x && count > 3;
         let mut rows = if count > columns { 2 } else { 1 };
@@ -153,7 +358,9 @@ impl Layout {
             let extra = used - self.hand.h;
             self.hand.h = used;
             self.choices.y += extra;
-            self.comparison.y += extra;
+            if let Some(r) = &mut self.comparison {
+                r.y += extra;
+            }
             self.popup.h += extra;
             self.tabs.y += extra;
             self.log.y += extra;
@@ -174,13 +381,37 @@ impl Layout {
         let row = slot / columns;
         let column = slot % columns;
         let gaps = (columns - 1) as f32;
-        let max_w = (self.middle.w - gaps * 17.) / columns as f32;
+        let gap = if self.mobile() { 10. } else { 17. };
+        let width = if self.mobile_landscape() {
+            self.mobile_summary(false).x - 2. * MAIN_X
+        } else if self.mobile() {
+            self.hand.w
+        } else {
+            self.middle.w
+        };
+        let width = if self.side_badges {
+            width - BADGE_W
+        } else {
+            width
+        };
+        let max_w = (width - gaps * gap) / columns as f32;
         let w = (self.board_h * CARD_W / CARD_H).min(max_w);
-        let step = (self.middle.w - w) / gaps;
+        let step = (width - w) / gaps;
         // Center the two remaining colors when there's no display slot.
         let offset = if row == 1 && !artifacts { 0.5 } else { 0. };
         let x = MAIN_X + (column as f32 + offset) * step;
-        let y = y + row as f32 * (self.board_h + ROW_GAP);
+        let gap = if self.side_badges {
+            SIDE_GAP
+        } else if self.mobile() {
+            MOBILE_GAP
+        } else {
+            ROW_GAP
+        };
+        let y = if self.mobile_landscape() {
+            y + (self.board_h - w * CARD_H / CARD_W) / 2.
+        } else {
+            y + row as f32 * (self.board_h + gap)
+        };
         Rect::new(x, y, w, w * CARD_H / CARD_W)
     }
 }
@@ -191,24 +422,27 @@ mod tests {
 
     #[test]
     fn reference_window_keeps_the_original_table_and_small_hands_grow_in_place() {
-        let mut layout = Layout::new(vec2(W, H));
+        let mut layout = Layout::new(vec2(W, H), 6);
         assert_eq!(layout.size, vec2(W, H));
         assert_eq!(layout.middle, Rect::new(10., 243., 1416., 100.));
         assert_eq!(layout.choices, Rect::new(10., 794., 1416., 158.));
-        assert_eq!(layout.comparison, Rect::new(1438., 52., 392., 132.));
-        let full = layout.fit_hand(16);
+        assert_eq!(
+            layout.comparison.unwrap(),
+            Rect::new(1438., 52., 392., 132.)
+        );
+        let full = layout.fit_hand(16, true);
         assert_eq!((full.rows, full.columns), (2, 8));
-        let small = layout.fit_hand(3);
+        let small = layout.fit_hand(3, true);
         assert_eq!(small.rows, 1);
         assert!(small.card.x > full.card.x);
     }
 
     #[test]
     fn portrait_hands_take_space_from_the_log_one_row_at_a_time() {
-        let base = Layout::new(vec2(390., 844.));
+        let base = Layout::new(vec2(1080., 2337.), 6);
         for count in 1..=9 {
             let mut l = base;
-            let grid = l.fit_hand(count);
+            let grid = l.fit_hand(count, true);
             assert_eq!(grid.rows, count.div_ceil(3));
             assert_eq!(grid.columns, 3);
             assert!((grid.card.y - base.board_h).abs() < 0.01);
@@ -218,43 +452,153 @@ mod tests {
             assert!((l.choices.y - l.hand.bottom() - 6.).abs() < 0.01);
         }
         let mut large = base;
-        let grid = large.fit_hand(30);
+        let grid = large.fit_hand(30, true);
         assert_eq!((grid.rows, grid.columns), (4, 4));
         assert!(large.log.h < base.log.h);
     }
 
     #[test]
     fn compact_and_portrait_layouts_leave_both_boards_full_width() {
-        let compact = Layout::new(vec2(1280., 800.));
-        assert_eq!(compact.comparison.y, compact.hand.y);
+        let compact = Layout::new(vec2(1280., 800.), 6);
+        assert_eq!(compact.comparison.unwrap().y, compact.hand.y);
         assert!(compact.middle.w > compact.hand.w);
-        let portrait = Layout::new(vec2(800., 1200.));
-        assert_eq!(portrait.log.w, portrait.middle.w);
-        assert!(portrait.log.y > portrait.choices.bottom());
+        let portrait = Layout::new(vec2(800., 1200.), 6);
+        assert_eq!(portrait.hand.w, portrait.middle.w);
+        assert!(portrait.choices.y > portrait.hand.bottom());
     }
 
     #[test]
     fn tall_windows_wrap_both_boards_in_the_same_order() {
-        for size in [vec2(390., 844.), vec2(768., 1024.)] {
-            let l = Layout::new(size);
+        for size in [vec2(390., 844.), vec2(768., 1280.)] {
+            let l = Layout::new(size, 6);
             for artifacts in [false, true] {
-                let card = |i| l.board_rect(artifacts, i, OPP_Y);
+                let card = |i| l.board_rect(artifacts, i, l.opp_y);
                 assert_eq!(card(0).y, card(2).y);
-                assert!(card(3).y > card(2).bottom() + STRIP_H);
+                assert!(card(3).y >= card(2).bottom() + if l.side_badges { 9. } else { 20. });
                 let last = if artifacts { 5 } else { 4 };
                 assert_eq!(card(3).y, card(last).y);
-                assert!((card(3).x + card(last).right() - l.size.x).abs() < 0.01);
+                let badge = if l.side_badges { BADGE_W } else { 0. };
+                assert!((card(3).x + card(last).right() + badge - l.size.x).abs() < 0.01);
                 for i in 0..=last {
                     let own = l.board_rect(artifacts, i, l.own_y);
                     assert_eq!(own.x, card(i).x);
-                    assert!((own.y - l.own_y - (card(i).y - OPP_Y)).abs() < 0.01);
+                    assert!((own.y - l.own_y - (card(i).y - l.opp_y)).abs() < 0.01);
                     assert!(own.w > l.middle.w / 5.);
                 }
             }
         }
-        for size in [vec2(844., 390.), vec2(1024., 768.), vec2(800., 800.)] {
-            let l = Layout::new(size);
-            assert_eq!(l.board_rect(true, 5, OPP_Y).y, OPP_Y);
+        for size in [vec2(1366., 768.), vec2(1024., 768.), vec2(W, H)] {
+            let l = Layout::new(size, 6);
+            assert_eq!(l.board_rect(true, 5, l.opp_y).y, l.opp_y);
+        }
+    }
+
+    #[test]
+    fn portrait_phones_give_both_boards_three_columns_and_keep_the_supply_readable() {
+        for size in [
+            vec2(320., 568.),
+            vec2(360., 640.),
+            vec2(390., 844.),
+            vec2(430., 932.),
+            vec2(768., 1024.),
+        ] {
+            let layout = Layout::new(size, 6);
+            assert!(layout.mobile());
+            let scale = size.x / layout.size.x;
+            assert!(layout.board_rect(true, 3, layout.opp_y).y > layout.opp_y);
+            let card_w = layout.board_rect(true, 0, layout.opp_y).w * scale;
+            assert!(card_w >= 70., "{size:?}: {card_w}");
+            if size == vec2(390., 844.) {
+                assert!(card_w >= 110.);
+                assert_eq!(layout.log.h, 0.);
+            }
+            assert!(layout.middle.h * scale >= 160.);
+            assert!(layout.middle.w >= 490.);
+            assert_eq!(layout.middle.w, layout.choices.w);
+            assert!(layout.middle.bottom() < layout.own_y);
+        }
+    }
+
+    #[test]
+    fn landscape_boards_keep_one_row_beside_their_summaries_as_the_hand_grows() {
+        for size in [
+            vec2(568., 320.),
+            vec2(640., 360.),
+            vec2(844., 390.),
+            vec2(932., 430.),
+            vec2(900., 700.),
+        ] {
+            for sets in [1, 2, 6] {
+                let mut l = Layout::new(size, sets);
+                assert!(l.mobile_landscape());
+                let supply = l.mobile_supply();
+                assert!(supply.w >= 490. && supply.x > l.hand.right());
+                assert_eq!(supply.x, l.choices.x);
+                assert!(supply.bottom() < l.choices.y);
+                for own in [false, true] {
+                    let summary = l.mobile_summary(own);
+                    assert!(summary.bottom() < if own { l.hand.y } else { l.own_y });
+                    assert!(summary.w >= 348. && summary.h >= 126.);
+                    for artifacts in [false, true] {
+                        let last = if artifacts { 5 } else { 4 };
+                        let first = l.board_rect(artifacts, 0, summary.y);
+                        assert!(first.y >= summary.y);
+                        if size == vec2(844., 390.) {
+                            assert!(
+                                first.w * size.x / l.size.x >= if artifacts { 88. } else { 108. }
+                            );
+                        }
+                        for i in 0..=last {
+                            let card = l.board_rect(artifacts, i, summary.y);
+                            assert_eq!(card.y, first.y);
+                            assert!(card.right() < summary.x);
+                        }
+                    }
+                }
+                let before = l.board_rect(true, 5, l.own_y);
+                for count in [1, 5, 6, 10, 20] {
+                    let grid = l.fit_hand(count, true);
+                    assert_eq!(grid.rows, if count > 5 { 2 } else { 1 });
+                    assert!(grid.rows * grid.columns >= count.min(10));
+                    assert_eq!(before, l.board_rect(true, 5, l.own_y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_hand_shows_two_rows_and_keeps_the_table_legible() {
+        for compact in [false, true] {
+            for count in [6, 8, 14] {
+                let mut layout = Layout::new(vec2(390., 844.), 6);
+                let grid = layout.fit_hand(count, compact);
+                let scale = 390. / layout.size.x;
+                assert_eq!(grid.rows, 2);
+                assert!(grid.columns * grid.rows >= count.min(8));
+                assert!(grid.card.x * scale >= 85.);
+                assert!(layout.board_rect(true, 0, layout.own_y).w * scale >= 90.);
+                assert_eq!(layout.opp_y, if compact { 48. } else { 80. });
+                assert_eq!(layout.mobile_supply().h, SUPPLY_H + DECK_TAB_H);
+            }
+        }
+    }
+
+    #[test]
+    fn base_only_reclaims_the_selector_row() {
+        for size in [vec2(390., 844.), vec2(844., 390.)] {
+            let mut base = Layout::new(size, 1);
+            let mut expanded = Layout::new(size, 2);
+            assert_eq!(expanded.middle.h - base.middle.h, DECK_TAB_H);
+            let hand = base.fit_hand(6, true);
+            let other = expanded.fit_hand(6, true);
+            if size.y > size.x {
+                assert!(hand.card.x > other.card.x);
+                assert!(base.board_h > expanded.board_h);
+            } else {
+                assert_eq!(base.choices.y + DECK_TAB_H, expanded.choices.y);
+            }
+            assert_eq!(hand.rows, 2);
+            assert!(base.middle.bottom() <= base.choices.y);
         }
     }
 
@@ -263,30 +607,70 @@ mod tests {
         for width in [390., 1024., 1499., 1500., 1920., 3440.] {
             for ratio in 40..=400 {
                 let aspect = ratio as f32 / 100.;
-                let l = Layout::new(vec2(width, width / aspect));
+                let l = Layout::new(vec2(width, width / aspect), 6);
                 assert!((l.size.x / l.size.y - aspect).abs() < 0.001);
-                assert!(l.middle.w >= 1416.);
-                assert!(l.log.h >= 108. - 0.01);
-                assert!(l.popup.bottom() < l.choices.y);
-                let panels = [l.middle, l.hand, l.choices, l.comparison, l.tabs, l.log];
+                let min_log = if !l.mobile() {
+                    MIN_LOG_H
+                } else if l.log.h > 0. {
+                    MOBILE_MIN_LOG
+                } else {
+                    assert_eq!(l.tabs, Rect::default());
+                    0.
+                };
+                if !l.mobile() {
+                    assert!(l.middle.w >= 1416.);
+                }
+                assert!(l.log.h >= min_log - 0.01);
+                assert!(!l.popup.overlaps(&l.choices));
+                let panels: Vec<_> = [l.middle, l.hand, l.choices, l.tabs, l.log]
+                    .into_iter()
+                    .chain(l.comparison)
+                    .filter(|&r| r != Rect::default())
+                    .collect();
                 for (i, panel) in panels.iter().enumerate() {
                     assert!(panel.x >= 0. && panel.right() <= l.size.x);
-                    assert!(panel.y >= OPP_Y && panel.bottom() <= l.size.y);
+                    assert!(panel.y >= l.opp_y && panel.bottom() <= l.size.y);
                     assert!(panels[..i].iter().all(|other| !panel.overlaps(other)));
                 }
                 for artifacts in [false, true] {
                     let last = if artifacts { 5 } else { 4 };
-                    for (y, next) in [(OPP_Y, l.middle.y), (l.own_y, l.hand.y)] {
+                    let strip = if l.side_badges {
+                        SIDE_GAP
+                    } else if l.mobile() {
+                        20.
+                    } else {
+                        STRIP_H
+                    };
+                    let badge = if l.side_badges { BADGE_W } else { 0. };
+                    let right = if l.mobile_landscape() {
+                        l.mobile_summary(false).x - MAIN_X
+                    } else if l.mobile() {
+                        l.hand.right()
+                    } else {
+                        l.middle.right()
+                    };
+                    for (y, next) in [
+                        (
+                            l.opp_y,
+                            if l.mobile() && aspect >= 1. {
+                                l.own_y
+                            } else {
+                                l.middle.y
+                            },
+                        ),
+                        (l.own_y, l.hand.y),
+                    ] {
                         let mut previous = l.board_rect(artifacts, 0, y);
                         for i in 0..=last {
                             let card = l.board_rect(artifacts, i, y);
-                            assert!(card.x >= MAIN_X && card.right() <= l.middle.right() + 0.01);
+                            assert!(card.x >= MAIN_X && card.right() + badge <= right + 0.01);
+                            assert!(!card.overlaps(&l.middle));
                             if i > 0 && card.y == previous.y {
-                                assert!(card.x >= previous.right() + 8.);
+                                assert!(card.x >= previous.right() + badge + 8.);
                             } else if i > 0 {
-                                assert!(card.y >= previous.bottom() + STRIP_H);
+                                assert!(card.y + 0.01 >= previous.bottom() + strip);
                             }
-                            assert!(card.bottom() + STRIP_H <= next + 0.01);
+                            assert!(card.bottom() + strip <= next + 0.01);
                             previous = card;
                         }
                     }
@@ -297,20 +681,29 @@ mod tests {
                         rows,
                         columns,
                         card,
-                    } = fitted.fit_hand(count);
-                    assert!(fitted.log.h >= MIN_LOG_H - 0.01);
-                    assert!(fitted.hand.bottom() < fitted.choices.y);
-                    assert!(fitted.popup.bottom() < fitted.choices.y);
+                    } = fitted.fit_hand(count, true);
+                    assert!(fitted.log.h >= min_log - 0.01);
+                    assert!(!fitted.hand.overlaps(&fitted.choices));
+                    assert!(!fitted.popup.overlaps(&fitted.choices));
                     assert!(fitted.log.bottom() <= l.size.y);
                     if count <= 3 {
                         assert_eq!(fitted.hand, l.hand);
                         assert_eq!(fitted.log, l.log);
-                    } else if aspect < 1. {
-                        assert!(fitted.comparison.bottom() < fitted.tabs.y);
-                        assert!(fitted.choices.bottom() < fitted.tabs.y);
+                    } else if l.mobile() || aspect < 1. {
+                        assert!(fitted.comparison.is_none_or(|r| r.bottom() < fitted.tabs.y));
+                        assert!(!fitted.choices.overlaps(&fitted.tabs));
                     }
                     assert!(rows > 0 && columns > 0);
                     assert!(rows >= 2 || count <= columns);
+                    assert!(fitted.board_rect(true, 5, fitted.own_y).bottom() <= fitted.hand.y);
+                    assert!(
+                        fitted.board_rect(true, 5, fitted.opp_y).bottom()
+                            <= if fitted.mobile() && aspect >= 1. {
+                                fitted.own_y
+                            } else {
+                                fitted.middle.y
+                            }
+                    );
                     let w = columns as f32 * (card.x + HAND_GAP) - HAND_GAP;
                     let h = rows as f32 * (card.y + HAND_GAP) - HAND_GAP;
                     assert!(w <= l.hand.w - 16. + 0.01);

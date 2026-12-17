@@ -167,6 +167,10 @@ pub struct OptionView {
 pub struct DecisionView {
     pub player: usize,
     pub prompt: Vec<Seg>,
+    /// Native index of the regular Draw action, when legal.
+    pub draw: Option<usize>,
+    /// Draw, the visible cards and standard achievement tiles cover every action.
+    pub direct_only: bool,
     pub options: Vec<OptionView>,
 }
 
