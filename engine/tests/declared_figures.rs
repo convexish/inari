@@ -2122,10 +2122,17 @@ fn sargon_grants_non_demand_sharing_without_changing_demand_or_compel_targets() 
         card(&mut f, Color::Red, 1, Zone::AvailableAchievements, &[]);
         deck(&mut f, 1, 6);
         let compel_deck = deck(&mut f, 2, 1);
-        let mut game = new(f);
+        let mut game = new(f).with_narration();
         game.begin_turn(B).unwrap();
         dogma(&mut game, source);
-        first(&mut game);
+        let (_, events) = first(&mut game);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::NotVulnerable { player: A }))
+                .count(),
+            1
+        );
         // Fewer icons: A always takes the demand and never the compel.
         // Sargon adds only the shared non-demand draw.
         assert_eq!(deck_cards(&game, Deck::base(2)), compel_deck);

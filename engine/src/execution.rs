@@ -794,8 +794,8 @@ pub enum Event {
         auspice: bool,
         kind: DogmaKind,
     },
-    /// The named player is not vulnerable to this Dogma's demands.
-    /// Narrated games only, once per Dogma containing a demand.
+    /// The named player is exempt from a demand or compel in this Dogma.
+    /// Narrated games only, at most once per Dogma.
     NotVulnerable {
         player: Player,
     },
@@ -3474,21 +3474,9 @@ impl Game {
                                 auspice: icon == Icon::Avatar,
                                 kind,
                             });
-                            if sharing
-                                && self
-                                    .position
-                                    .card(card)
-                                    .effects
-                                    .iter()
-                                    .any(|effect| effect.kind == EffectKind::Demand)
-                            {
-                                events.push(Event::NotVulnerable {
-                                    player: player.opponent(),
-                                });
-                            }
                         }
                         let extra = self.echo_schedule(card);
-                        self.frames.push(Frame::Dogma(Dogma {
+                        let dogma = Dogma {
                             card,
                             player,
                             source_owner: context.source_owner,
@@ -3505,7 +3493,17 @@ impl Game {
                             suppress_karma: context.suppress_karma(),
                             boxed_action: context.boxed_action,
                             extra,
-                        }));
+                        };
+                        if self.narrated
+                            && self.position.card(card).effects.iter().any(|effect| {
+                                effect.demand() && !dogma.opponent_executes(effect.kind)
+                            })
+                        {
+                            events.push(Event::NotVulnerable {
+                                player: player.opponent(),
+                            });
+                        }
+                        self.frames.push(Frame::Dogma(dogma));
                         if eligibility {
                             self.frames.push(Frame::operation(
                                 Operation::Ineligible {

@@ -810,14 +810,17 @@ impl<'a> Options<'a> {
                 } else {
                     "Select".into()
                 };
-                OptionView {
-                    segs: vec![
+                let chip = Seg::Back(Set::from(back.set), back.age);
+                let segs = if *source == Zone::AvailableAchievements {
+                    vec![strong(format!("{v} a ")), chip, text(" achievement")]
+                } else {
+                    vec![
                         strong(format!("{v} a random ")),
-                        Seg::Back(Set::from(back.set), back.age),
+                        chip,
                         text(format!(" from {}", place(*source, None, self.viewer))),
-                    ],
-                    card: None,
-                }
+                    ]
+                };
+                OptionView { segs, card: None }
             }
             Alternative::Draw { value, set: s } => {
                 label(format!("Draw {} {value}", Set::from(*s).name()))
@@ -925,6 +928,17 @@ fn label(s: impl Into<String>) -> OptionView {
 
 fn decision_prompt(options: &[Alternative]) -> String {
     let kind = |a: &Alternative| match a {
+        Alternative::BlindMove {
+            verb: v,
+            source: Zone::AvailableAchievements,
+            ..
+        } => {
+            format!("Choose an achievement to {}", verb(*v))
+        }
+        Alternative::BlindSelect {
+            source: Zone::AvailableAchievements,
+            ..
+        } => "Choose an achievement".into(),
         Alternative::Move { verb: v, .. } | Alternative::BlindMove { verb: v, .. } => {
             format!("Choose a card to {}", verb(*v))
         }
@@ -936,18 +950,22 @@ fn decision_prompt(options: &[Alternative]) -> String {
         Alternative::Icon(_) | Alternative::BonusIcon => "Choose an icon".into(),
         Alternative::Reveal { .. } => "Choose a card to reveal".into(),
         Alternative::Select { .. } | Alternative::BlindSelect { .. } => "Choose a card".into(),
+        Alternative::Splay {
+            direction: n::Splay::None,
+            ..
+        } => "Choose a color to unsplay".into(),
         Alternative::Splay { .. } => "Choose a color to splay".into(),
         Alternative::MatchingPair { .. } => "Choose a pair of cards".into(),
         Alternative::Draw { .. } => "Choose a draw".into(),
         Alternative::Exchange { .. } => "Choose an exchange".into(),
         Alternative::Deck(_) => "Choose a deck".into(),
         Alternative::NameFigure(_) => "Name a Figure".into(),
-        Alternative::Decree(_) => "Choose a Decree to issue".into(),
+        Alternative::Decree(_) => "Choose a Decree".into(),
         Alternative::JunkSpecial(_) => "Choose a special achievement to junk".into(),
         Alternative::RestoreSpecial(_) => "Choose a special achievement to restore".into(),
         Alternative::ClaimSpecial(_) => "Choose a special achievement to claim".into(),
         Alternative::SelfExecute(_) => "Choose a card to self-execute".into(),
-        Alternative::Showcase { .. } => "Choose a showcase to dogma".into(),
+        Alternative::Showcase { .. } => "Showcase this artifact?".into(),
         Alternative::Branch(_) | Alternative::Pass | Alternative::Decline => {
             "Choose an option".into()
         }

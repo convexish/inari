@@ -801,17 +801,17 @@ fn opponent_draw_staying_in_hand_is_only_a_back_even_when_menu_names_it() {
 }
 
 #[test]
-fn medicine_logs_not_vulnerable_only_for_equal_or_greater_health() {
-    for (opponent, health) in [("B001", 0), ("B007", 2), ("B004", 3)] {
-        let cards = ["B029", opponent].map(|code| n::Card::from_code(code).unwrap());
+fn archery_and_medicine_offer_short_achievement_choices() {
+    for (source, first, second, age) in [("B001", "B002", "B016", 1), ("B029", "B026", "B036", 3)] {
+        let cards = [source, first, second, "B005"].map(|code| n::Card::from_code(code).unwrap());
         let placements = [
             (CardId(0), Zone::Board(Player::One, cards[0].color)),
-            (CardId(1), Zone::Board(Player::Two, cards[1].color)),
+            (CardId(1), Zone::AvailableAchievements),
+            (CardId(2), Zone::AvailableAchievements),
+            (CardId(3), Zone::Deck(n::Deck::base(1))),
         ];
         let pos = Position::new(cards.to_vec(), &placements, Player::One).unwrap();
-        let mut game = Game::new(pos, n::Expansions::BASE)
-            .unwrap()
-            .with_narration();
+        let mut game = Game::new(pos, n::Expansions::BASE).unwrap();
         game.take_action(
             Action::Dogma {
                 card: CardId(0),
@@ -820,24 +820,65 @@ fn medicine_logs_not_vulnerable_only_for_equal_or_greater_health() {
             n::ActionKind::Regular,
         )
         .unwrap();
-        let mut events = Vec::new();
-        game.advance(4096, &mut events).unwrap();
-        let mut notices = events
+        let n::Status::Decision(menu) = game.advance(4096, &mut Vec::new()).unwrap() else {
+            panic!("expected an achievement choice for {source}");
+        };
+        let view = effect_decision(&game, &menu, 0, &BTreeSet::new());
+        assert!(plain(&view.prompt, 0, false).ends_with("Choose an achievement to junk"));
+        let labels = view
+            .options
             .iter()
-            .filter(|e| matches!(e, Event::NotVulnerable { .. }));
-        if health >= 2 {
-            let event = notices.next().unwrap();
-            for (viewer, expected) in [
-                (0, "(opponent not vulnerable)"),
-                (1, "(you are not vulnerable)"),
-            ] {
-                assert_eq!(
-                    plain(&sentence(&game, event, viewer), viewer, false),
-                    expected
-                );
+            .map(|o| plain(&o.segs, 0, false))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [age, age + 1].map(|a| format!("Junk a [Base {a}] achievement"))
+        );
+    }
+}
+
+#[test]
+fn medicine_demand_and_holmegaard_bows_compel_log_opposite_vulnerability() {
+    // Both cards feature two Health. A tie stops the demand but allows the compel.
+    for (source, expansions, compel) in [
+        ("B029", n::Expansions::BASE, false),
+        ("A001", n::Expansions::ARTIFACTS, true),
+    ] {
+        for (opponent, health) in [("B001", 0), ("B007", 2), ("B004", 3)] {
+            let cards = [source, opponent].map(|code| n::Card::from_code(code).unwrap());
+            let placements = [
+                (CardId(0), Zone::Board(Player::One, cards[0].color)),
+                (CardId(1), Zone::Board(Player::Two, cards[1].color)),
+            ];
+            let pos = Position::new(cards.to_vec(), &placements, Player::One).unwrap();
+            let mut game = Game::new(pos, expansions).unwrap().with_narration();
+            game.take_action(
+                Action::Dogma {
+                    card: CardId(0),
+                    auspice: false,
+                },
+                n::ActionKind::Regular,
+            )
+            .unwrap();
+            let mut events = Vec::new();
+            game.advance(4096, &mut events).unwrap();
+            let mut notices = events
+                .iter()
+                .filter(|e| matches!(e, Event::NotVulnerable { .. }));
+            if (health < 2) == compel {
+                let event = notices.next().unwrap();
+                for (viewer, expected) in [
+                    (0, "(opponent not vulnerable)"),
+                    (1, "(you are not vulnerable)"),
+                ] {
+                    assert_eq!(
+                        plain(&sentence(&game, event, viewer), viewer, false),
+                        expected
+                    );
+                }
             }
+            assert!(notices.next().is_none());
         }
-        assert!(notices.next().is_none());
     }
 }
 
