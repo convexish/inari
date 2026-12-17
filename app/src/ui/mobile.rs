@@ -342,12 +342,12 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
 }
 
 /// Keep the regular turn playable with one tap per action. All option indices
-/// are native, including Draw.
+/// are native, including Draw and the suggestions returned by the search.
 pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: Rect) {
     panel(area);
     let row = inset(area, 5.);
     let mut left = row.x;
-    let right = row.right();
+    let mut right = row.right();
     let status = |text: &str, color, left: f32, right: f32, view: &mut View| {
         let available = right - left - 12.;
         let short = shorten(text, available, 18.);
@@ -424,10 +424,22 @@ pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: 
         view.choice_open = true;
         view.popup = None;
     }
+    let hint = match game.hint {
+        Hint::Ready(i) => Some(i),
+        _ => None,
+    };
     if let Some(i) = choice.draw {
         let draw = Rect::new(left, row.y, 120., row.h);
         let label = plain(&choice.options[i].segs, game.human, game.two_player);
-        if input.button_sized(&label, draw, true, Style::Primary, 19.) {
+        let picked = if hint == Some(i) {
+            boxed(draw, 5., HINT_FILL, HINT_INK);
+            hint_badge(vec2(draw.x + 19., draw.center().y), 12.);
+            heading(&label, draw.x + 37., draw.center().y + 6., 18., HINT_INK);
+            input.click && draw.contains(input.mouse)
+        } else {
+            input.button_sized(&label, draw, true, Style::Primary, 19.)
+        };
+        if picked {
             play_option(game, view, i);
             return;
         }
@@ -438,10 +450,16 @@ pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: 
         if input.button_sized("Choose", choose, true, Style::Primary, 19.) {
             view.popup = None;
             view.choice_open = true;
+            view.focus_hint = hint.is_some();
         }
         left = choose.right() + 7.;
     }
-    let text = if choice.direct_only {
+    if game.hints {
+        right -= 116.;
+    }
+    let text = if let Some(i) = hint {
+        plain(&choice.options[i].segs, game.human, game.two_player)
+    } else if choice.direct_only {
         if game
             .view
             .supply
@@ -458,7 +476,25 @@ pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: 
     } else {
         plain(&choice.prompt, game.human, game.two_player)
     };
-    status(&text, pal().ink, left, right, view);
+    status(
+        &text,
+        if hint.is_some() {
+            pal().accent
+        } else {
+            pal().ink
+        },
+        left,
+        right,
+        view,
+    );
+    // Let a player who closed the dialog keep studying the board, even
+    // if a search completes or the phone rotates. Choose refocuses the hint.
+    if hint.is_some() && !view.choice_open {
+        view.focus_hint = false;
+    }
+    if game.hints {
+        hint_button(game, view, input, Rect::new(right, row.y, 116., row.h), 16.);
+    }
 }
 
 /// Pack complete, wrapped buttons into pages. Never split an action across pages.
@@ -493,6 +529,9 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
     let header_h = (title.len() as f32 * line + 26. * s).max(68. * s);
     let footer_h = 66. * s;
     let hand = &game.view.players[private_owner(game)].hand;
+    if view.focus_hint && matches!(game.hint, Hint::Ready(_)) {
+        view.card_options = None;
+    }
     let narrowed = view
         .card_options
         .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
@@ -509,9 +548,20 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
         .map(|lines| lines.len() as f32 * line + 33. * s)
         .collect();
     let pages = option_pages(&heights, vis.h - header_h - footer_h - 32. * s);
+    if view.focus_hint
+        && let Hint::Ready(index) = game.hint
+    {
+        if let Some(position) = order.iter().position(|&i| i == index) {
+            view.choices_page = pages
+                .iter()
+                .position(|p| p.contains(&position))
+                .unwrap_or(0);
+        }
+        view.focus_hint = false;
+    }
     view.choices_page = view.choices_page.min(pages.len() - 1);
     let page = pages[view.choices_page].clone();
-    let footer = pages.len() > 1 || narrowed.is_some();
+    let footer = game.hints || pages.len() > 1 || narrowed.is_some();
     // Keep the paging buttons still, even on a shorter last page.
     let list_height = pages
         .iter()
@@ -558,21 +608,27 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
         let index = order[pos];
         let button = Rect::new(r.x + 13. * s, y, width - 26. * s, heights[pos] - 8. * s);
         let hover = button.contains(input.mouse);
+        let suggested = game.hint == Hint::Ready(index);
         let badge = vec2(button.x + 26. * s, button.center().y);
-        boxed(
-            button,
-            6.,
-            if hover { pal().hover } else { pal().strip },
-            if hover { pal().you } else { pal().line },
-        );
-        draw_circle(badge.x, badge.y, 14. * s, pal().primary.fill);
-        centered_title(
-            &(number + 1).to_string(),
-            badge.x,
-            badge.y + 5. * s,
-            14. * s,
-            pal().primary.ink,
-        );
+        if suggested {
+            boxed(button, 6., HINT_FILL, HINT_INK);
+            hint_badge(badge, 15. * s);
+        } else {
+            boxed(
+                button,
+                6.,
+                if hover { pal().hover } else { pal().strip },
+                if hover { pal().you } else { pal().line },
+            );
+            draw_circle(badge.x, badge.y, 14. * s, pal().primary.fill);
+            centered_title(
+                &(number + 1).to_string(),
+                badge.x,
+                badge.y + 5. * s,
+                14. * s,
+                pal().primary.ink,
+            );
+        }
         if hover {
             gfx::cursor(CursorIcon::PointingHand);
             view.highlight = choice.options[index].card;
@@ -580,7 +636,11 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
         for (line_i, row) in rows[pos].iter().enumerate() {
             for (x, piece) in row {
                 let at = vec2(button.x + 52. * s + x, y + 13. * s + line_i as f32 * line);
-                draw_piece(piece, at, font, false, &chip_input, art, view);
+                if suggested && let Piece::Word(word, bold, _) = piece {
+                    draw_str(word, at.x, at.y + font * 1.02, font, HINT_INK, *bold);
+                } else {
+                    draw_piece(piece, at, font, false, &chip_input, art, view);
+                }
             }
         }
         if (hover && input.click) || (input.keys && gfx::key_pressed(OPTION_KEYS[number])) {
@@ -623,7 +683,7 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
     if narrowed.is_some()
         && input.button_sized(
             "All options",
-            control(13., 134.),
+            control(if game.hints { 150. } else { 13. }, 134.),
             true,
             Style::Secondary,
             17. * s,
@@ -631,6 +691,9 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
     {
         view.card_options = None;
         view.choices_page = 0;
+    }
+    if game.hints {
+        hint_button(game, view, input, control(13., 125.), 17. * s);
     }
 }
 

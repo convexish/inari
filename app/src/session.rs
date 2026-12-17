@@ -205,6 +205,7 @@ pub struct Settings {
     pub auto_switch: bool,
     pub theme: Theme,
     pub tracking: bool,
+    pub hints: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -225,6 +226,7 @@ impl Default for Settings {
             auto_switch: true,
             theme: Theme::default(),
             tracking: false,
+            hints: false,
         }
     }
 }
@@ -554,6 +556,14 @@ impl Play {
         self
     }
 
+    fn search_params(&self, hint: bool, sims: usize) -> Option<(Arc<Net>, u32)> {
+        if hint {
+            Some((BUILTIN_NET.clone(), HINT_SIMS))
+        } else {
+            Some((self.net.clone()?, u32::try_from(sims).unwrap_or(u32::MAX)))
+        }
+    }
+
     /// What the status line names the AI.
     fn model_name(&self, two_player: bool) -> String {
         if two_player {
@@ -589,8 +599,21 @@ impl Play {
     }
 }
 
+const HINT_SIMS: u32 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    Idle,
+    Searching,
+    /// Index into the current decision, never a step to apply.
+    Ready(usize),
+    Unavailable,
+}
+
 pub struct Game {
     pub tracking: bool,
+    pub hints: bool,
+    pub hint: Hint,
     play: Play,
     pub seed: u64,
     pub path: PathBuf,
@@ -682,6 +705,8 @@ impl Game {
             human,
             two_player,
             tracking: settings.tracking,
+            hints: settings.hints,
+            hint: Hint::Idle,
             auto_switch: settings.auto_switch,
             sims: settings.sims,
             temperature: settings.temperature,
@@ -700,6 +725,7 @@ impl Game {
 
     /// Rebuilds the table view after any change of state or seat.
     pub fn refresh(&mut self) {
+        self.clear_hint();
         self.view = engine::view(&self.play.m, self.human, self.two_player, self.peek);
         self.version += 1;
     }
@@ -806,8 +832,22 @@ impl Game {
             Vec::new()
         }
     }
+
+    pub fn request_hint(&mut self) {
+        if self.hints && self.human_turn() && !self.view.peeking && self.hint == Hint::Idle {
+            self.hint = Hint::Searching;
+        }
+    }
+
+    pub fn clear_hint(&mut self) {
+        if self.hint == Hint::Searching {
+            self.cancel_search();
+        }
+        self.hint = Hint::Idle;
+    }
+
     pub fn thinking(&self) -> bool {
-        self.play.worker.is_some()
+        self.play.worker.is_some() && self.hint != Hint::Searching
     }
     pub fn can_undo(&self) -> bool {
         self.undo_point().is_some()
@@ -820,24 +860,31 @@ impl Game {
             .iter()
             .rposition(|&mover| self.two_player || mover == self.human)
     }
-    pub fn cancel_search(&self) {
-        if let Some(worker) = &self.play.worker {
+    fn cancel_search(&mut self) {
+        // Drop the receiver/tree immediately. A late result can never be
+        // consumed as a move at a new decision or by another seat.
+        if let Some(worker) = self.play.worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
     }
     pub fn set_sims(&mut self, sims: usize) {
         if self.sims != sims {
-            self.cancel_search();
+            if self.hint != Hint::Searching {
+                self.cancel_search();
+            }
             self.sims = sims;
         }
     }
     pub fn set_temperature(&mut self, temperature: f64) {
         if self.temperature != temperature {
-            self.cancel_search();
+            if self.hint != Hint::Searching {
+                self.cancel_search();
+            }
             self.temperature = temperature;
         }
     }
     pub fn undo(&mut self) {
+        self.clear_hint();
         self.cancel_search();
         let Some(point) = self.undo_point() else {
             return;
@@ -853,7 +900,8 @@ impl Game {
     }
     /// The AI is to move or thinking: the table must keep ticking.
     pub fn waiting_on_ai(&self) -> bool {
-        self.thinking()
+        self.hint == Hint::Searching
+            || self.thinking()
             || (!self.two_player
                 && self.error.is_none()
                 && self.to_move().is_some_and(|p| p != self.human))
@@ -894,16 +942,28 @@ impl Game {
             self.apply(step);
         }
     }
-    /// Called even while the menu is open: completed AI work is always
-    /// applied and saved. New AI work starts only on the game screen, and
-    /// never after a failure.
+    /// Poll even in Setup, but only play the opponent on the game screen.
     pub fn tick(&mut self, active: bool) {
         let ai_to_move = active
             && !self.two_player
             && self.error.is_none()
             && self.to_move().is_some_and(|p| p != self.human);
         let seed = self.seed.wrapping_add(self.steps() as u64);
-        if let Some(step) = self.ai_step(ai_to_move, seed) {
+        // A worker belongs to one decision. While a hint runs the player
+        // can still move, which drops that worker in refresh().
+        let hint = self.hint == Hint::Searching;
+        let step = self.ai_step(ai_to_move || hint, seed);
+        if hint {
+            if self.play.worker.is_none() {
+                self.hint = step
+                    .and_then(|step| {
+                        engine::option_steps(&self.play.m)
+                            .iter()
+                            .position(|&s| s == step)
+                    })
+                    .map_or(Hint::Unavailable, Hint::Ready);
+            }
+        } else if let Some(step) = step {
             self.apply(step);
         }
     }
@@ -913,18 +973,18 @@ impl Game {
     /// greedy option, or its search) runs on a worker thread and falls back
     /// to a random step at a root the tracking contract refuses.
     #[cfg(not(target_arch = "wasm32"))]
-    fn ai_step(&mut self, ai_to_move: bool, seed: u64) -> Option<Step> {
+    fn ai_step(&mut self, active: bool, seed: u64) -> Option<Step> {
+        let hint = self.hint == Hint::Searching;
         let play = &mut self.play;
         if let Some(worker) = &play.worker {
-            let cancelled = worker.cancel.load(Ordering::Acquire);
             return match worker.receiver.try_recv() {
                 Ok(step) => {
                     play.worker = None;
-                    (!cancelled && ai_to_move).then_some(step)
+                    active.then_some(step)
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     play.worker = None;
-                    if !cancelled {
+                    if !hint {
                         self.error = Some("AI worker stopped unexpectedly. Click Retry.".into());
                     }
                     None
@@ -932,14 +992,13 @@ impl Game {
                 Err(mpsc::TryRecvError::Empty) => None,
             };
         }
-        if !ai_to_move {
+        if !active {
             return None;
         }
-        let Some(net) = play.net.clone() else {
+        let Some((net, sims)) = play.search_params(hint, self.sims) else {
             return play.m.random_step(seed);
         };
         let m = play.m.clone();
-        let sims = u32::try_from(self.sims).unwrap_or(u32::MAX);
         let temperature = self.temperature;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -949,17 +1008,15 @@ impl Game {
             .spawn(move || {
                 let step = if sims == 0 {
                     engine::policy_step(&m, &net, temperature, seed)
-                        .or_else(|| engine::greedy_step(&m, &net))
                 } else {
                     let config = SearchConfig {
                         seed,
                         ..SearchConfig::learned(sims)
                     };
                     search_move(&m, &net, config, &worker_cancel)
-                        .or_else(|| engine::greedy_step(&m, &net))
                 };
                 if !worker_cancel.load(Ordering::Acquire)
-                    && let Some(step) = step.or_else(|| m.random_step(seed))
+                    && let Some(step) = step.or_else(|| fallback(&m, &net, seed, hint))
                 {
                     let _ = tx.send(step);
                 }
@@ -970,7 +1027,11 @@ impl Game {
                     cancel,
                 })
             }
-            Err(err) => self.error = Some(format!("Could not start AI: {err}")),
+            Err(err) => {
+                if !hint {
+                    self.error = Some(format!("Could not start AI: {err}"));
+                }
+            }
         }
         None
     }
@@ -979,10 +1040,11 @@ impl Game {
     /// steps incrementally within a per-frame time budget so the browser stays
     /// responsive without needing SharedArrayBuffer threads.
     #[cfg(target_arch = "wasm32")]
-    fn ai_step(&mut self, ai_to_move: bool, seed: u64) -> Option<Step> {
+    fn ai_step(&mut self, active: bool, seed: u64) -> Option<Step> {
+        let hint = self.hint == Hint::Searching;
         let play = &mut self.play;
         if let Some(mut worker) = play.worker.take() {
-            if worker.cancel.load(Ordering::Acquire) || !ai_to_move {
+            if worker.cancel.load(Ordering::Acquire) || !active {
                 return None;
             }
             match &mut worker.kind {
@@ -993,15 +1055,14 @@ impl Game {
                     seed,
                 } => {
                     return engine::policy_step(m, net, *temperature, *seed)
-                        .or_else(|| engine::greedy_step(m, net))
-                        .or_else(|| m.random_step(*seed));
+                        .or_else(|| fallback(m, net, *seed, hint));
                 }
                 WebWork::Search { m, net, tree, seed } => {
                     let deadline = web_time::Instant::now()
                         + web_time::Duration::from_millis(WEB_FRAME_BUDGET_MS);
                     while !tree.decided() {
                         if search_slice(tree, net).is_none() {
-                            return engine::greedy_step(m, net).or_else(|| m.random_step(*seed));
+                            return fallback(m, net, *seed, hint);
                         }
                         if web_time::Instant::now() >= deadline {
                             play.worker = Some(worker);
@@ -1012,19 +1073,17 @@ impl Game {
                         .result()
                         .ok()
                         .map(|r| r.step)
-                        .or_else(|| engine::greedy_step(m, net))
-                        .or_else(|| m.random_step(*seed));
+                        .or_else(|| fallback(m, net, *seed, hint));
                 }
             }
         }
-        if !ai_to_move {
+        if !active {
             return None;
         }
-        let Some(net) = play.net.clone() else {
+        let Some((net, sims)) = play.search_params(hint, self.sims) else {
             return play.m.random_step(seed);
         };
         let m = play.m.clone();
-        let sims = u32::try_from(self.sims).unwrap_or(u32::MAX);
         if sims == 0 {
             play.worker = Some(Worker {
                 kind: WebWork::Policy {
@@ -1054,8 +1113,17 @@ impl Game {
                 });
                 None
             }
-            Err(_) => engine::greedy_step(&m, &net).or_else(|| m.random_step(seed)),
+            Err(_) => fallback(&m, &net, seed, hint),
         }
+    }
+}
+
+/// A failed hint must never present a random choice as a recommendation.
+fn fallback(m: &Match, net: &Net, seed: u64, hint: bool) -> Option<Step> {
+    if hint {
+        None
+    } else {
+        engine::greedy_step(m, net).or_else(|| m.random_step(seed))
     }
 }
 
@@ -1124,7 +1192,7 @@ impl Drop for Game {
 
 #[cfg(test)]
 mod tests {
-    use super::super::faces::{backs, by_code};
+    use super::super::faces::{Set, backs, by_code};
     use super::*;
     /// Plays a game to the end: the human takes the first
     /// option, the random AI moves in `tick`.
@@ -1141,6 +1209,83 @@ mod tests {
             }
         }
         panic!("game did not finish in {limit} steps");
+    }
+
+    #[test]
+    fn player_aids_are_opt_in_and_hints_never_play_the_move() {
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            sims: 0,
+            ..Default::default()
+        };
+        let mut game = Game::open(&settings, false, Some(728302)).unwrap();
+        let pile = TrackedPile::Deck(Set::Base, 1);
+        assert!(game.tracked_cards(pile).is_empty());
+        game.request_hint();
+        assert_eq!(game.hint, Hint::Idle);
+
+        let settings = Settings {
+            hints: true,
+            tracking: true,
+            ..settings
+        };
+        let saved: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(saved.hints && saved.tracking);
+        game.hints = saved.hints;
+        game.tracking = saved.tracking;
+        assert!(!game.tracked_cards(pile).is_empty());
+        assert_eq!(game.play.search_params(true, game.sims).unwrap().1, 4096);
+        let before = std::fs::read(&game.path).unwrap();
+        game.request_hint();
+        game.tick(true);
+        // Adjusting AI search settings while a hint runs leaves the hint worker intact.
+        game.set_sims(64);
+        assert!(game.play.worker.is_some());
+        game.set_sims(0);
+        let start = std::time::Instant::now();
+        while game.hint == Hint::Searching {
+            game.tick(true);
+            assert!(game.human_turn());
+            assert!(start.elapsed().as_secs() < 30);
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let Hint::Ready(i) = game.hint else {
+            panic!("expected a legal suggestion")
+        };
+        assert!(i < game.view.decision.as_ref().unwrap().options.len());
+        assert_eq!(game.steps(), 0);
+        assert_eq!(std::fs::read(&game.path).unwrap(), before);
+        assert_eq!(game.sims, 0);
+
+        // Undo with no moves made still cancels and clears a searching hint.
+        game.clear_hint();
+        game.request_hint();
+        game.tick(true);
+        game.undo();
+        assert_eq!(game.hint, Hint::Idle);
+        assert!(game.play.worker.is_none());
+
+        game.switch_seats();
+        assert_eq!(game.hint, Hint::Idle);
+        game.request_hint();
+        assert_eq!(game.hint, Hint::Idle);
+        game.switch_seats();
+        game.request_hint();
+        game.tick(true);
+        assert!(game.play.worker.is_some());
+        game.choose_option(0);
+        assert!(game.play.worker.is_none());
+        assert_eq!(game.hint, Hint::Idle);
+        game.tick(true);
+        assert_eq!(game.steps(), 1);
+        game.request_hint();
+        game.tick(true);
+        game.undo();
+        assert_eq!(game.hint, Hint::Idle);
+        assert_eq!(game.steps(), 0);
+        std::fs::remove_file(&game.path).unwrap();
     }
 
     #[test]
@@ -1459,7 +1604,7 @@ mod tests {
         }
         assert!(seen.iter().all(|&hit| hit));
         let legacy: Settings = serde_json::from_str(r#"{"weights":"old.bin","sims":256}"#).unwrap();
-        assert!(!legacy.tracking);
+        assert!(!legacy.hints && !legacy.tracking);
         assert_eq!(legacy.sims, 256);
         assert!(!legacy.random_expansions);
         assert!(!legacy.echoes);

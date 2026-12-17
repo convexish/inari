@@ -24,7 +24,7 @@ use super::gfx::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::session::DATA_DIR;
-use super::session::{Game, Options, Settings, fresh_seed, parse_optional_seed};
+use super::session::{Game, Hint, Options, Settings, fresh_seed, parse_optional_seed};
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
@@ -789,6 +789,7 @@ struct View {
     tooltip_icons: TooltipIcons,
     /// Card named by the hovered choice button.
     highlight: Option<FaceId>,
+    suggested_card: Option<FaceId>,
     clicked_card: Option<FaceId>,
     /// A clicked card with several options: the choice bar shows only those.
     card_options: Option<FaceId>,
@@ -804,6 +805,7 @@ struct View {
     popup: Option<Popup>,
     deck_reference: bool,
     deck_set: usize,
+    focus_hint: bool,
     /// How far the popup's title bar has been dragged from the centre.
     popup_offset: Vec2,
     /// Where the popup was last drawn, and whether its title bar is being
@@ -1233,7 +1235,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nOptional player aids are in Setup. Card tracking shows the cards you know in your opponent's hand, score pile and forecast. Tap a deck to switch between its remaining cards in draw order and the complete card reference.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nOptional player aids are in Setup. Card tracking shows the cards you know in your opponent's hand, score pile and forecast. Tap a deck to switch between its remaining cards in draw order and the complete card reference. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = log_size(r.w) + 1.;
     let all = lines(&text, r.w - 28., size);
@@ -1379,6 +1381,18 @@ impl Zone {
             }
             Zone::Museums => p.museums.iter().any(|&(_, id)| legal_card(game, id)),
             Zone::Safe => game.human_turn() && p.safe.iter().any(|c| c.legal),
+            _ => false,
+        }
+    }
+
+    /// Whether the suggested card lives inside this zone's popup.
+    fn has_hint(self, game: &Game, player: usize, suggested: FaceId) -> bool {
+        let p = &game.view.players[player];
+        match self {
+            Zone::Score => p.score.contains(&suggested),
+            Zone::Forecast => p.forecast.contains(&suggested),
+            Zone::Hand if player != private_owner(game) => p.hand.contains(&suggested),
+            Zone::Museums => p.museums.iter().any(|&(_, id)| id == suggested),
             _ => false,
         }
     }
@@ -1802,8 +1816,20 @@ fn special_summary(sp: Special) -> String {
     text
 }
 
-/// A card on the table: the face and the ivory glow when it is a legal
-/// choice. A right click opens it full size.
+// The same check and contrasting colours link a hint to its card.
+const HINT_FILL: Color = Color::new(0.24, 0.96, 0.73, 1.);
+const HINT_INK: Color = Color::new(0.02, 0.15, 0.14, 1.);
+
+fn hint_badge(at: Vec2, radius: f32) {
+    draw_circle(at.x, at.y, radius, HINT_INK);
+    let point = |x, y| at + vec2(x, y) * radius;
+    let (a, b, c) = (point(-0.51, 0.), point(-0.13, 0.38), point(0.56, -0.37));
+    draw_line(a.x, a.y, b.x, b.y, radius * 0.25, HINT_FILL);
+    draw_line(b.x, b.y, c.x, c.y, radius * 0.25, HINT_FILL);
+}
+
+/// Outline playable cards and mark the suggested one. A right click
+/// opens the card full size.
 fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, legal: bool) {
     let hover = r.contains(input.mouse);
     let s = r.w / CARD_W;
@@ -1816,7 +1842,14 @@ fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, le
         glow(r);
     }
     art.draw(id, r);
-    if legal && (view.highlight == Some(id) || view.card_options == Some(id) || hover) {
+    if legal && view.suggested_card == Some(id) {
+        draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 12., HINT_INK);
+        draw_rectangle_lines(r.x - 2., r.y - 2., r.w + 4., r.h + 4., 8., HINT_FILL);
+        let radius = (r.w * 0.11).clamp(8., 16.);
+        let at = vec2(r.right() - radius, r.center().y);
+        draw_circle(at.x, at.y, radius + 2., HINT_FILL);
+        hint_badge(at, radius);
+    } else if legal && (view.highlight == Some(id) || view.card_options == Some(id) || hover) {
         draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 10., pal().accent);
     } else if legal {
         draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 6., pal().you);
@@ -2313,7 +2346,20 @@ fn zone_interaction(
     if hover {
         draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 1., pal().line);
     }
-    if zone.has_legal(game, player) {
+    if view
+        .suggested_card
+        .is_some_and(|card| zone.has_hint(game, player, card))
+    {
+        draw_rectangle_lines(
+            cell.x - 1.,
+            cell.y - 1.,
+            cell.w + 2.,
+            cell.h + 2.,
+            6.,
+            HINT_INK,
+        );
+        draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 4., HINT_FILL);
+    } else if zone.has_legal(game, player) {
         draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 2., pal().glow);
     }
     if !hover {
@@ -2390,9 +2436,22 @@ fn achievement_chip(
     if legal {
         glow(tile);
     }
-    back_chip(set, age, tile, false);
-    if legal {
-        draw_rectangle_lines(tile.x, tile.y, tile.w, tile.h, 5., pal().you);
+    if let Some(index) = option
+        && game.hint == Hint::Ready(index)
+    {
+        boxed(tile, 3., HINT_FILL, HINT_INK);
+        centered_title(
+            &age.to_string(),
+            tile.center().x,
+            tile.y + tile.h * 0.73,
+            tile.h * 0.6,
+            HINT_INK,
+        );
+    } else {
+        back_chip(set, age, tile, false);
+        if legal {
+            draw_rectangle_lines(tile.x, tile.y, tile.w, tile.h, 5., pal().you);
+        }
     }
     if Rect::new(tile.x, tile.y, pitch, tile.h).contains(input.mouse) {
         view.tooltip = Some(format!(
@@ -2781,6 +2840,15 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid
             view.hand_scroll + 1
         };
     }
+    if view.focus_hint
+        && let Some(id) = view.suggested_card
+        && let Some(position) = cards.iter().position(|&card| card == id)
+    {
+        let row = position / per_row;
+        view.hand_scroll = view
+            .hand_scroll
+            .clamp((row + 1).saturating_sub(visible), row);
+    }
     view.hand_scroll = view.hand_scroll.min(max_scroll);
     let height = visible as f32 * (card.y + HAND_GAP) - HAND_GAP;
     let top = area.y + (area.h - height) / 2.;
@@ -2943,6 +3011,24 @@ const OPTION_KEYS: [KeyCode; 9] = [
     KeyCode::Num8,
     KeyCode::Num9,
 ];
+
+fn hint_button(game: &mut Game, view: &mut View, input: &Input, r: Rect, size: f32) {
+    let text = match game.hint {
+        Hint::Idle => "Hint",
+        Hint::Searching => "Searching…",
+        Hint::Ready(_) => "Hide hint",
+        Hint::Unavailable => "No hint",
+    };
+    if input.button_sized(text, r, true, Style::Primary, size) {
+        if game.hint == Hint::Idle {
+            game.request_hint();
+            view.focus_hint = true;
+        } else {
+            game.clear_hint();
+            view.focus_hint = false;
+        }
+    }
+}
 
 /// A card can have several actions, e.g. Dogma with or without Auspice.
 fn clicked_option(choice: &DecisionView, view: &mut View) -> Option<usize> {
@@ -3110,16 +3196,29 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
     // Prompt: effect card chip, then the question.
     let prompt = &choice.prompt;
     let pill = Rect::new(band.x + 10., band.y + 5., 96., 21.);
-    rrect(pill, 10., pal().primary.fill);
-    centered_title(
-        "Your move",
-        pill.center().x,
-        pill.y + 15.,
-        11.,
-        pal().primary.ink,
-    );
+    if game.hints {
+        hint_button(
+            game,
+            view,
+            input,
+            Rect::new(pill.x, band.y, pill.w, 30.),
+            14.,
+        );
+    } else {
+        rrect(pill, 10., pal().primary.fill);
+        centered_title(
+            "Your move",
+            pill.center().x,
+            pill.y + 15.,
+            11.,
+            pal().primary.ink,
+        );
+    }
     let [previous_page, next_page] = choice_pager_rects(r);
     let mut picked = clicked_option(&choice, view);
+    if view.focus_hint && matches!(game.hint, Hint::Ready(_)) {
+        view.card_options = None;
+    }
     let narrowed = view
         .card_options
         .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
@@ -3182,6 +3281,17 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
             view.tooltip = Some(text);
         }
     }
+    if view.focus_hint
+        && let Hint::Ready(index) = game.hint
+    {
+        if let Some(row) = rows
+            .iter()
+            .position(|row| row.iter().any(|&(i, _, _)| i == index))
+        {
+            view.choices_page = row / page_rows;
+        }
+        view.focus_hint = false;
+    }
     view.choices_page = view.choices_page.min(pages - 1);
     let mut shown = 0;
     for (row_i, row) in rows
@@ -3194,18 +3304,34 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         for (i, w, items) in row {
             let b = choice_option_rect(r, row_i, x, *w);
             let hover = b.contains(input.mouse);
+            let suggested = game.hint == Hint::Ready(*i);
             let badge = vec2(b.x + 14., b.center().y);
-            boxed(
-                b,
-                5.,
-                if hover { pal().hover } else { pal().strip },
-                if hover { pal().you } else { pal().line },
-            );
-            if hover {
-                draw_rectangle_lines(b.x, b.y, b.w, b.h, 6., pal().you);
+            if suggested {
+                let fill = if hover {
+                    mix(HINT_FILL, pal().paper, 0.18)
+                } else {
+                    HINT_FILL
+                };
+                boxed(
+                    Rect::new(b.x - 2., b.y - 2., b.w + 4., b.h + 4.),
+                    6.,
+                    fill,
+                    HINT_INK,
+                );
+                hint_badge(badge, 11.);
+            } else {
+                boxed(
+                    b,
+                    5.,
+                    if hover { pal().hover } else { pal().strip },
+                    if hover { pal().you } else { pal().line },
+                );
+                if hover {
+                    draw_rectangle_lines(b.x, b.y, b.w, b.h, 6., pal().you);
+                }
+                draw_circle(badge.x, badge.y, 10., pal().primary.fill);
             }
-            draw_circle(badge.x, badge.y, 10., pal().primary.fill);
-            if shown < OPTION_KEYS.len() {
+            if !suggested && shown < OPTION_KEYS.len() {
                 centered_title(
                     &(shown + 1).to_string(),
                     badge.x,
@@ -3225,7 +3351,11 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
                     click: false,
                     ..*input
                 };
-                draw_piece(p, vec2(px, b.y + 6.), size, false, &chip_input, art, view);
+                if suggested && let Piece::Word(word, bold, _) = p {
+                    draw_str(word, px, b.y + 6. + size * 1.02, size, HINT_INK, *bold);
+                } else {
+                    draw_piece(p, vec2(px, b.y + 6.), size, false, &chip_input, art, view);
+                }
                 px += pw;
             }
             if hover {
@@ -4386,6 +4516,15 @@ fn draw_table(
         vis,
         zoom,
     } = viewport;
+    view.suggested_card = match game.hint {
+        Hint::Ready(i) => game
+            .view
+            .decision
+            .as_ref()
+            .and_then(|d| d.options.get(i))
+            .and_then(|o| o.card),
+        _ => None,
+    };
     let grid = layout.fit_hand(
         game.view.players[private_owner(game)].hand.len(),
         !game.two_player && game.view.subgame == 0 && game.saved,
@@ -4862,16 +5001,21 @@ fn setup(
     y += section_h + second_row;
 
     label("Player aids", x, y + 14., caption, pal().muted);
-    if button(
-        &format!(
-            "Card tracking: {}",
-            if settings.tracking { "on" } else { "off" }
-        ),
-        Rect::new(x, y + 22., half, button_h),
-        true,
-        style(settings.tracking),
-    ) {
-        settings.tracking = !settings.tracking;
+    for (i, (name, enabled)) in [
+        ("Card tracking", &mut settings.tracking),
+        ("Hints", &mut settings.hints),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if button(
+            &format!("{name}: {}", if *enabled { "on" } else { "off" }),
+            Rect::new(x + i as f32 * (half + 12.), y + 22., half, button_h),
+            true,
+            style(*enabled),
+        ) {
+            *enabled = !*enabled;
+        }
     }
     y += section_h;
 
@@ -5507,6 +5651,11 @@ impl App {
                 self.view.deck_reference = false;
                 self.view.pinned = None;
             }
+            if g.hints != settings.hints {
+                g.hints = settings.hints;
+                g.clear_hint();
+                self.view.focus_hint = false;
+            }
             if !self.menu && (g.sims != settings.sims || g.temperature != settings.temperature) {
                 g.set_sims(settings.sims);
                 g.set_temperature(settings.temperature);
@@ -5517,6 +5666,7 @@ impl App {
             g.tick(!self.menu);
             if g.steps() != self.last_choice_count {
                 self.last_choice_count = g.steps();
+                self.view.focus_hint = false;
                 self.view.choices_page = 0;
                 self.view.card_options = None;
             }
@@ -5610,7 +5760,7 @@ impl App {
                 });
             }
         }
-        let preferences = |s: &Settings| (s.theme, s.tracking);
+        let preferences = |s: &Settings| (s.theme, s.tracking, s.hints);
         let previous = preferences(&self.settings);
         let busy = self.is_opening() || self.game.as_ref().is_some_and(Game::thinking);
         table_background(&self.art, self.setup_camera.size);
@@ -5720,6 +5870,10 @@ impl eframe::App for App {
         if layout.size != self.camera.size {
             self.view.popup_offset = Vec2::ZERO;
             self.view.popup_rect = None;
+            self.view.focus_hint = self
+                .game
+                .as_ref()
+                .is_some_and(|game| matches!(game.hint, Hint::Ready(_)));
             self.view.safe = None;
             self.view.pinned_tooltip = None;
             self.view.hand_drag = None;
