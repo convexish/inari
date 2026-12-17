@@ -785,8 +785,7 @@ struct View {
     /// Card shown enlarged this frame (a hovered card name, here or in the log).
     zoom: Option<FaceId>,
     tooltip: Option<String>,
-    /// Bonus icons drawn under the tooltip's text (the score pile's hover).
-    tooltip_bonuses: Vec<u8>,
+    tooltip_icons: TooltipIcons,
     /// Card named by the hovered choice button.
     highlight: Option<FaceId>,
     clicked_card: Option<FaceId>,
@@ -799,8 +798,8 @@ struct View {
     safe: Option<(usize, Rect)>,
     /// Safe popup was opened by a tap on touch and stays open until dismissed.
     safe_pinned: bool,
-    /// Tooltip kept visible on touch after tapping an info-only element.
-    touch_tooltip: Option<(String, Vec<u8>, Vec2)>,
+    /// A tapped tooltip or clicked splay arrow stays open until dismissed.
+    pinned_tooltip: Option<(String, TooltipIcons, Vec2)>,
     popup: Option<Popup>,
     /// How far the popup's title bar has been dragged from the centre.
     popup_offset: Vec2,
@@ -1592,7 +1591,7 @@ fn safe_popup(
         return;
     }
     view.tooltip = None;
-    view.tooltip_bonuses.clear();
+    view.tooltip_icons = TooltipIcons::None;
     view.zoom = None;
     panel(r);
     title(
@@ -1866,138 +1865,171 @@ fn glyph_tile(art: &Art, g: Glyph, x: f32, y: f32, s: f32) {
     art.glyph(g, x + s * 0.16, y + s * 0.16, s * 0.68, rgba(e.disc_ink));
 }
 
+#[derive(Clone, Default)]
+enum TooltipIcons {
+    #[default]
+    None,
+    Score(Vec<u8>),
+    Splay(Vec<(BuriedIcon, usize)>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuriedIcon {
+    Standard(Icon),
+    Bonus(u8),
+    Echo,
+    City(CityIcon),
+    Image,
+}
+
+impl BuriedIcon {
+    fn draw(self, art: &Art, x: f32, y: f32, size: f32) {
+        match self {
+            Self::Standard(Icon::Food) => art.tile(Key::Food, x, y, size),
+            Self::Standard(icon) => art.icon(icon, x, y, size),
+            Self::Bonus(value) => {
+                art.tile(Key::Bonus, x, y, size);
+                centered_title(
+                    &value.to_string(),
+                    x + size * 0.5,
+                    y + size * 0.72,
+                    size * 0.46,
+                    rgba(pal().enamel.disc_ink),
+                );
+            }
+            Self::Echo => art.tile(Key::Echo, x, y, size),
+            Self::City(city) => {
+                let index = CityIcon::ALL.iter().position(|&c| c == city).unwrap();
+                art.sprite(
+                    Key::City(index as u8, phys(size)),
+                    Rect::new(x, y, size, size),
+                );
+            }
+            Self::Image => art.tile(Key::Hex, x, y, size),
+        }
+    }
+}
+
+/// Keep the visible slots of buried cards only. A City's search mark
+/// shares a slot with a standard icon, so count both.
+fn buried_icons(st: &StackView) -> Vec<(BuriedIcon, usize)> {
+    let mut grouped: Vec<(BuriedIcon, usize)> = Vec::new();
+    let mut add = |icon| {
+        if let Some((_, count)) = grouped.iter_mut().find(|(kind, _)| *kind == icon) {
+            *count += 1;
+        } else {
+            grouped.push((icon, 1));
+        }
+    };
+    for (depth, &id) in st
+        .cards
+        .iter()
+        .take(st.cards.len().saturating_sub(1))
+        .enumerate()
+    {
+        let c = face(id);
+        for slot in (0..c.icons.len()).filter(|&slot| st.slot_visible(depth, slot)) {
+            if let Some(city) = c.city_icons[slot] {
+                add(BuriedIcon::City(city));
+            }
+            if c.food_slots.contains(&slot) {
+                add(BuriedIcon::Standard(Icon::Food));
+            } else if let Some(icon) = c.icons[slot] {
+                add(BuriedIcon::Standard(icon));
+            } else if let Some(bonus) = c.bonuses[slot] {
+                add(BuriedIcon::Bonus(bonus));
+            } else if c.echo_slots.contains(&slot) {
+                add(BuriedIcon::Echo);
+            } else if slot == c.image_slot {
+                add(BuriedIcon::Image);
+            }
+        }
+    }
+    grouped.sort_by_key(|&(icon, _)| match icon {
+        BuriedIcon::Standard(icon) => (0, icon as u8),
+        BuriedIcon::Bonus(value) => (1, value),
+        BuriedIcon::Echo => (2, 0),
+        BuriedIcon::City(_) => (3, 0),
+        BuriedIcon::Image => (4, 0),
+    });
+    grouped
+}
+
+fn splay_button(card: Rect) -> Rect {
+    Rect::new(card.x + 2., card.bottom() + STRIP_GAP, 26., 18.)
+}
+
+fn splay_hit(card: Rect, input: &Input) -> bool {
+    let button = splay_button(card);
+    Rect::new(button.x - 4., button.y - 4., button.w + 8., button.h + 4.).contains(input.mouse)
+}
+
 /// Splay direction, what the buried cards add, and the stack size, which
 /// opens the whole stack. Returns true when the size is clicked.
 fn buried_strip(art: &Art, st: &StackView, card: Rect, input: &Input, view: &mut View) -> bool {
-    let (x, y) = (card.x + 2., card.bottom() + STRIP_GAP);
+    let y = card.bottom() + STRIP_GAP;
     if st.cards.len() < 2 && st.splay == Splay::None {
         return false;
     }
-    let mut counts = [0usize; 7];
-    let mut food = 0;
-    let mut bonuses = Vec::new();
-    let mut echoes = 0;
-    let mut images = 0;
-    let mut city_icons = Vec::new();
-    for (depth, &cid) in st.cards[..st.cards.len().saturating_sub(1)]
-        .iter()
-        .enumerate()
-    {
-        let c = face(cid);
-        for slot in (0..c.icons.len()).filter(|&slot| st.slot_visible(depth, slot)) {
-            if let Some(city_icon) = c.city_icons[slot] {
-                city_icons.push(city_icon);
-            }
-            if c.food_slots.contains(&slot) {
-                food += 1;
-            } else if let Some(icon) = c.icons[slot] {
-                counts[icon as usize] += 1;
-            } else if let Some(bonus) = c.bonuses[slot] {
-                bonuses.push(bonus);
-            } else if c.echo_slots.contains(&slot) {
-                echoes += 1;
-            } else if slot == c.image_slot {
-                images += 1;
-            }
-        }
-    }
-    let mut cx = x;
-    if let Some(g) = splay_glyph(st.splay) {
-        glyph_tile(art, g, cx, y, 18.);
-        cx += 24.;
-    }
-    let plus = |n: usize, cx: f32| {
-        let text = format!("+{n}");
-        draw_str(&text, cx, y + 14., 13., pal().ink, true);
-        measure(&text, 13., true)
-    };
-    let mut tip = Vec::new();
-    for icon in ICONS {
-        let n = counts[icon as usize];
-        if n == 0 {
-            continue;
-        }
-        art.icon(icon, cx, y + 1., 16.);
-        cx += 18. + plus(n, cx + 18.) + 8.;
-        tip.push(format!("{n} {}", title_case(icon.name())));
-    }
-    if food > 0 {
-        art.tile(Key::Food, cx, y + 1., 16.);
-        cx += 18. + plus(food, cx + 18.) + 8.;
-        tip.push(format!("{food} Food"));
-    }
-    for b in &bonuses {
-        art.tile(Key::Bonus, cx, y + 1., 16.);
-        centered_title(
-            &b.to_string(),
-            cx + 8.,
-            y + 12.5,
-            7.5,
-            rgba(pal().enamel.disc_ink),
-        );
-        cx += 20.;
-    }
-    if !bonuses.is_empty() {
-        tip.push(format!(
-            "bonus {}",
-            bonuses
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    if echoes > 0 {
-        art.tile(Key::Echo, cx, y + 1., 16.);
-        cx += 18. + plus(echoes, cx + 18.) + 8.;
-        tip.push(format!(
-            "{echoes} echo effect{}",
-            if echoes == 1 { "" } else { "s" }
-        ));
-    }
-    for &c in city_icons.iter().take(4) {
-        let i = CityIcon::ALL.iter().position(|&x| x == c).unwrap_or(0) as u8;
-        art.sprite(Key::City(i, phys(16.)), Rect::new(cx, y + 1., 16., 16.));
-        cx += 19.;
-    }
-    if !city_icons.is_empty() {
-        tip.push(format!(
-            "City icons: {}",
-            city_icons
-                .iter()
-                .map(|c| format!("{c:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    if images > 0 {
-        art.tile(Key::Hex, cx, y + 1., 16.);
-        cx += 18. + plus(images, cx + 18.) + 8.;
-        tip.push(format!(
-            "{images} image hex{}",
-            if images == 1 { "" } else { "es" }
-        ));
-    }
-    if Rect::new(x, y, cx - x, 18.).contains(input.mouse) {
-        view.tooltip = Some(if st.splay == Splay::None {
-            "Not splayed: buried cards show nothing".into()
-        } else if tip.is_empty() {
-            format!(
-                "Splayed {}: buried cards add nothing",
-                st.splay.name().to_lowercase()
-            )
-        } else {
-            format!(
-                "Splayed {}. Buried cards add: {}",
-                st.splay.name().to_lowercase(),
-                tip.join(", ")
-            )
-        });
-    }
     let n = st.cards.len();
     let text = format!("{n} card{}", if n == 1 { "" } else { "s" });
-    let w = measure(&text, 12.5, true) + 16.;
+    let size = 12.5;
+    let w = measure(&text, size, true) + 16.;
     let pill = Rect::new(card.right() - w, y, w, 18.);
+    if let Some(glyph) = splay_glyph(st.splay) {
+        let button = splay_button(card);
+        let inline =
+            Rect::new(button.right(), y, pill.x - button.right(), 18.).contains(input.mouse);
+        let hover = (inline || splay_hit(card, input)) && !pill.contains(input.mouse);
+        if hover {
+            gfx::cursor(CursorIcon::PointingHand);
+        }
+        boxed(
+            button,
+            5.,
+            if hover { pal().hover } else { pal().strip },
+            pal().accent,
+        );
+        let glyph_size = button.h - 2.;
+        art.glyph(
+            glyph,
+            button.center().x - glyph_size / 2.,
+            button.y + 1.,
+            glyph_size,
+            pal().accent,
+        );
+        let clicked = hover && (input.click || input.right_click);
+        let icons = buried_icons(st);
+        let mut cx = button.right() + 5.;
+        for &(icon, count) in &icons {
+            let multiplier = if count > 1 {
+                format!("×{count}")
+            } else {
+                String::new()
+            };
+            let width = 18. + measure(&multiplier, 13., true);
+            if cx + width > pill.x - 3. {
+                break;
+            }
+            icon.draw(art, cx, y + 1., 16.);
+            draw_str(&multiplier, cx + 18., y + 14., 13., pal().ink, true);
+            cx += width + 5.;
+        }
+        if clicked {
+            let text = if icons.is_empty() { "—" } else { "" };
+            view.pinned_tooltip = Some((text.into(), TooltipIcons::Splay(icons), button.center()));
+        } else if hover && !input.touch {
+            if icons.is_empty() {
+                view.tooltip = Some(format!(
+                    "Splayed {}: buried cards add nothing",
+                    st.splay.name().to_lowercase()
+                ));
+            } else {
+                view.tooltip = Some(String::new());
+                view.tooltip_icons = TooltipIcons::Splay(icons);
+            }
+        }
+    }
     let hover = pill.contains(input.mouse);
     boxed(
         pill,
@@ -2005,7 +2037,14 @@ fn buried_strip(art: &Art, st: &StackView, card: Rect, input: &Input, view: &mut
         if hover { pal().hover } else { pal().strip },
         if hover { pal().accent } else { pal().line },
     );
-    centered(&text, pill.center().x, pill.y + 13.5, 12.5, pal().ink, true);
+    centered(
+        &text,
+        pill.center().x,
+        pill.center().y + size * 0.34,
+        size,
+        pal().ink,
+        true,
+    );
     if hover {
         view.tooltip = Some(format!("Show all {n} cards in this stack"));
     }
@@ -2027,7 +2066,12 @@ fn board(
         let st = &p.stacks[i];
         if let Some(top) = st.top() {
             peeks(st, r, color);
-            table_card(input, art, view, top, r, legal_card(game, top));
+            let card_input = if st.splay != Splay::None && splay_hit(r, input) {
+                &Input::blocked()
+            } else {
+                input
+            };
+            table_card(card_input, art, view, top, r, legal_card(game, top));
         } else {
             boxed(
                 r,
@@ -2227,7 +2271,7 @@ fn zone_interaction(
         }
     ));
     if zone == Zone::Score {
-        view.tooltip_bonuses = game.view.players[player].bonuses.clone();
+        view.tooltip_icons = TooltipIcons::Score(game.view.players[player].bonuses.clone());
     }
     if input.click && popup.is_some() {
         view.popup = popup;
@@ -3783,25 +3827,71 @@ fn zoom_overlay(art: &Art, view: &View, input: &Input, size: Vec2) {
     art.draw_full(id, Rect::new(x, y, w, h));
 }
 
-fn draw_tooltip_box(art: &Art, text: &str, bonuses: &[u8], anchor: Vec2, vis: Rect, zoom: f32) {
+fn draw_tooltip_box(
+    art: &Art,
+    text: &str,
+    icons: &TooltipIcons,
+    anchor: Vec2,
+    vis: Rect,
+    zoom: f32,
+) {
     let inv = 1. / zoom.max(1.);
     let font = 14. * inv;
     let line_h = 19. * inv;
     let rows = lines(text, 340. * inv, font);
+    let bonuses = match icons {
+        TooltipIcons::Score(bonuses) => bonuses.as_slice(),
+        _ => &[],
+    };
     let bonus_row = if bonuses.is_empty() { 0. } else { 26. * inv };
     let w = rows
         .iter()
         .map(|l| measure(l, font, false))
         .fold(bonuses.len() as f32 * 24. * inv, f32::max)
         + 20. * inv;
-    let h = rows.len() as f32 * line_h + 12. * inv + bonus_row;
+    let mut tiles = Vec::new();
+    let mut tile_width = 0f32;
+    let mut tile_height = 0.;
+    let size = 34. * inv;
+    let count_size = 22. * inv;
+    if let TooltipIcons::Splay(grouped) = icons {
+        let limit = (vis.w - 36. * inv).min(440. * inv);
+        let mut x = 0.;
+        let mut y = 0.;
+        for &(icon, count) in grouped {
+            let multiplier = if count > 1 {
+                format!("×{count}")
+            } else {
+                String::new()
+            };
+            let width = size
+                + if count > 1 {
+                    4. * inv + measure(&multiplier, count_size, true)
+                } else {
+                    0.
+                };
+            if x > 0. && x + width > limit {
+                x = 0.;
+                y += size + 10. * inv;
+            }
+            tiles.push((icon, multiplier, x, y));
+            tile_width = tile_width.max(x + width);
+            tile_height = y + size;
+            x += width + 14. * inv;
+        }
+    }
+    let w = w.max(tile_width + 20. * inv);
+    let h = rows.len() as f32 * line_h + 12. * inv + bonus_row + tile_height;
     let bounds = vis;
     let pad = 6. * inv;
     let x = (anchor.x + 16. * inv).clamp(
         bounds.x + pad,
         (bounds.right() - w - pad).max(bounds.x + pad),
     );
-    let y = if anchor.y + 24. * inv + h > bounds.bottom() - pad {
+    let y = if matches!(icons, TooltipIcons::Splay(_)) && anchor.y - h - 24. * inv >= bounds.y + pad
+    {
+        anchor.y - h - 24. * inv
+    } else if anchor.y + 24. * inv + h > bounds.bottom() - pad {
         (anchor.y - h - 8. * inv).max(bounds.y + pad)
     } else {
         anchor.y + 24. * inv
@@ -3816,6 +3906,19 @@ fn draw_tooltip_box(art: &Art, text: &str, bonuses: &[u8], anchor: Vec2, vis: Re
             r.y + 20. * inv + i as f32 * line_h,
             font,
             pal().ink,
+        );
+    }
+    for (icon, multiplier, dx, dy) in tiles {
+        let x = r.x + dx + 10. * inv;
+        let y = r.y + dy + 6. * inv;
+        icon.draw(art, x, y, size);
+        draw_str(
+            &multiplier,
+            x + size + 4. * inv,
+            y + 25. * inv,
+            count_size,
+            pal().ink,
+            true,
         );
     }
     // The laurels, as the stack footers draw them: the highest counts in
@@ -3838,9 +3941,25 @@ fn draw_tooltip_box(art: &Art, text: &str, bonuses: &[u8], anchor: Vec2, vis: Re
     }
 }
 
+/// Block the table while a tooltip is pinned, including on the click that
+/// dismisses it. Splay buttons work with either a mouse or a touchscreen.
+fn tooltip_blocks_input(view: &mut View, input: &Input) -> bool {
+    let Some((_, icons, _)) = &view.pinned_tooltip else {
+        return false;
+    };
+    if !input.touch && !matches!(icons, TooltipIcons::Splay(_)) {
+        view.pinned_tooltip = None;
+        return false;
+    }
+    if input.click || input.right_click {
+        view.pinned_tooltip = None;
+    }
+    true
+}
+
 fn tooltip(art: &Art, view: &View, input: &Input, vis: Rect, zoom: f32) {
-    if let Some((text, bonuses, anchor)) = &view.touch_tooltip {
-        draw_tooltip_box(art, text, bonuses, *anchor, vis, zoom);
+    if let Some((text, icons, anchor)) = &view.pinned_tooltip {
+        draw_tooltip_box(art, text, icons, *anchor, vis, zoom);
         return;
     }
     if input.touch {
@@ -3849,7 +3968,7 @@ fn tooltip(art: &Art, view: &View, input: &Input, vis: Rect, zoom: f32) {
     let Some(text) = &view.tooltip else {
         return;
     };
-    draw_tooltip_box(art, text, &view.tooltip_bonuses, input.mouse, vis, zoom);
+    draw_tooltip_box(art, text, &view.tooltip_icons, input.mouse, vis, zoom);
 }
 
 /// The Inari mark: one dot per icon colour around a pale centre.
@@ -4029,7 +4148,7 @@ fn draw_table(
 ) {
     view.zoom = None;
     view.tooltip = None;
-    view.tooltip_bonuses.clear();
+    view.tooltip_icons = TooltipIcons::None;
     let TableViewport {
         mut layout,
         vis,
@@ -4044,12 +4163,7 @@ fn draw_table(
     if pinned && (real.click || (!real.touch && real.right_click)) {
         view.pinned = None;
     }
-    // A touch tooltip takes the next tap/long-press to dismiss cleanly.
-    let had_touch_tooltip = view.touch_tooltip.is_some();
-    if had_touch_tooltip && (real.click || real.right_click || !real.touch) {
-        view.touch_tooltip = None;
-    }
-    let modal = pinned || (had_touch_tooltip && (real.click || real.right_click));
+    let modal = pinned || tooltip_blocks_input(view, real);
     let real = if modal { &blocked } else { real };
     let steps_before = game.steps();
     let popup_before = view.popup;
@@ -4110,7 +4224,7 @@ fn draw_table(
         play_option(game, view, index);
     }
     // On touch, tapping or long-pressing an info-only item (special achievement,
-    // Decree, stack splay summary, score bonuses, hidden back) pins its tooltip.
+    // Decree, score bonuses, hidden back) pins its tooltip.
     if real.touch
         && (real.click || real.right_click)
         && let Some(text) = view.tooltip.clone()
@@ -4121,7 +4235,7 @@ fn draw_table(
         && game.steps() == steps_before
         && !*menu
     {
-        view.touch_tooltip = Some((text, view.tooltip_bonuses.clone(), real.mouse));
+        view.pinned_tooltip = Some((text, view.tooltip_icons.clone(), real.mouse));
     }
     if view.zoom.is_some() {
         zoom_overlay(art, view, real, layout.size);
@@ -4955,8 +5069,8 @@ impl App {
             let view = &mut self.view;
             if !self.menu && view.pinned.is_some() {
                 view.pinned = None;
-            } else if !self.menu && view.touch_tooltip.is_some() {
-                view.touch_tooltip = None;
+            } else if !self.menu && view.pinned_tooltip.is_some() {
+                view.pinned_tooltip = None;
             } else if !self.menu && view.expanded {
                 view.expanded = false;
             } else if !self.menu && view.safe.is_some() {
@@ -5246,7 +5360,7 @@ impl eframe::App for App {
         let layout = Layout::new(window.round());
         if layout.size != self.camera.size {
             self.view.safe = None;
-            self.view.touch_tooltip = None;
+            self.view.pinned_tooltip = None;
             self.view.hand_drag = None;
             self.view.log_drag = None;
             self.view.log = None;
@@ -5496,6 +5610,74 @@ mod tests {
             assert_eq!(art.sprites.get_mut().len(), 11);
         }
         PX.set(original_density);
+    }
+
+    #[test]
+    fn splay_groups_repeated_exposed_icons_and_excludes_the_top_card() {
+        let archery = by_code("B001").unwrap();
+        let mut stack = StackView {
+            cards: vec![archery, archery, by_code("B002").unwrap()],
+            splay: Splay::Left,
+        };
+        let icon = face(archery).icons[3].unwrap();
+        assert_eq!(buried_icons(&stack), [(BuriedIcon::Standard(icon), 2)]);
+        stack.splay = Splay::Up;
+        let icons = buried_icons(&stack);
+        assert!(icons.contains(&(BuriedIcon::Image, 2)));
+        assert_eq!(icons.iter().map(|(_, n)| n).sum::<usize>(), 6);
+        stack.splay = Splay::None;
+        assert!(buried_icons(&stack).is_empty());
+    }
+
+    #[test]
+    fn splay_click_pins_the_icons_until_a_consumed_dismissal() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+        let archery = by_code("B001").unwrap();
+        let stack = StackView {
+            cards: vec![archery, archery, by_code("B002").unwrap()],
+            splay: Splay::Left,
+        };
+        let layout = Layout::new(vec2(W, H));
+        let card = layout.board_rect(true, 1, layout.own_y);
+        let button = splay_button(card);
+        for touch in [true, false] {
+            let mut view = View::default();
+            let idle = Input {
+                touch,
+                ..Input::blocked()
+            };
+            let hover = Input {
+                mouse: button.center(),
+                ..idle
+            };
+            assert!(!buried_strip(&art, &stack, card, &hover, &mut view));
+            if !touch {
+                assert!(
+                    matches!(view.tooltip_icons, TooltipIcons::Splay(ref i) if i == &buried_icons(&stack))
+                );
+            }
+            let click = Input {
+                mouse: button.center(),
+                click: true,
+                ..idle
+            };
+            assert!(!buried_strip(&art, &stack, card, &click, &mut view));
+            assert!(tooltip_blocks_input(&mut view, &idle));
+            let Some((text, TooltipIcons::Splay(icons), _)) = &view.pinned_tooltip else {
+                panic!("missing splay icons for touch={touch}");
+            };
+            assert!(text.is_empty());
+            assert_eq!(icons, &buried_icons(&stack));
+            assert!(tooltip_blocks_input(&mut view, &click));
+            assert!(!tooltip_blocks_input(&mut view, &idle));
+        }
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 
     #[test]
