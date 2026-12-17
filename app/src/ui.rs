@@ -4752,7 +4752,16 @@ fn draw_table(
     } else {
         top_bar(game, live, menu, layout.size.x)
     };
-    side(game, if expanded { real } else { input }, art, view, layout);
+    let side_input = if expanded {
+        real
+    } else if view.expanded {
+        // The mobile top bar just opened the log. Its tap is outside the
+        // overlay and would immediately dismiss it.
+        &blocked
+    } else {
+        input
+    };
+    side(game, side_input, art, view, layout);
     if undo {
         let log = view.log.take();
         *view = View {

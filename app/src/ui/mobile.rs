@@ -731,6 +731,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_log_stays_open_until_a_separate_dismissal_tap() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        let mut art = Art::default();
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(554684)).unwrap();
+        for window in [vec2(390., 690.), vec2(844., 390.)] {
+            let layout = Layout::new(window, 1);
+            assert_eq!(layout.log.h, 0.);
+            let size = layout.size;
+            let viewport = TableViewport {
+                layout,
+                vis: Rect::new(0., 0., size.x, size.y),
+                zoom: 1.,
+            };
+            let mut view = View::default();
+            auto_popup(&game, &mut view, true);
+            view.choice_open = false;
+            let mut menu = false;
+            let open = vec2(size.x - 229., 21.);
+            let close = vec2(
+                (size.x - (size.x - 24.).min(720.)) / 2. + 246.,
+                layout.opp_y + 18.,
+            );
+            for (mouse, expected) in [(open, true), (close, false), (open, true), (open, false)] {
+                ctx.begin_pass(Default::default());
+                gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+                art.begin_frame(1., false);
+                let tap = Input {
+                    mouse,
+                    click: true,
+                    touch: true,
+                    ..Input::blocked()
+                };
+                table(&mut game, &tap, &art, &mut view, &mut menu, viewport);
+                gfx::end();
+                ctx.end_pass().drop_without_applying_deltas();
+                assert_eq!(view.expanded, expected, "{window:?} tap at {mouse:?}");
+            }
+        }
+        std::fs::remove_file(game.path.clone()).unwrap();
+    }
+
+    #[test]
     fn page_boundaries_respect_wrapped_options_and_shortcuts() {
         assert_eq!(
             option_pages(&[62., 91., 62., 120.], 155.),
