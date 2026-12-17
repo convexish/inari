@@ -693,9 +693,9 @@ impl Card {
     }
 }
 
-/// A printed dogma effect's kind. A compel (Artifacts) is a demand that
-/// eligible sharers execute instead of vulnerable opponents; the owner never
-/// executes it and no one earns a sharing reward from it.
+/// A compel (Artifacts) targets the opponent on the opposite outcome of
+/// the demand icon comparison. Sharing granted by karma does not affect
+/// this comparison. Compels never earn a sharing reward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
     NonDemand,

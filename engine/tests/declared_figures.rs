@@ -2106,28 +2106,30 @@ fn sargon_makes_an_ineligible_owner_share_and_junks_a_one_achievement() {
 }
 
 #[test]
-fn sargon_owner_shares_but_stays_vulnerable_to_demands_and_compels() {
+fn sargon_grants_non_demand_sharing_without_changing_demand_or_compel_targets() {
     for sargon in [false, true] {
         let mut f = Fixture::default();
         if sargon {
             put(&mut f, Figure::Sargon, A);
         }
         let source = demand(&mut f, Color::Blue, B, vec![build::draw(1)]);
-        for kind in [EffectKind::Compel, EffectKind::NonDemand] {
+        for (kind, age) in [(EffectKind::Compel, 2), (EffectKind::NonDemand, 1)] {
             f.cards[usize::from(source.0)].effects.push(Effect {
                 kind,
-                instructions: vec![build::draw(1)],
+                instructions: vec![build::draw(age)],
             });
         }
         card(&mut f, Color::Red, 1, Zone::AvailableAchievements, &[]);
         deck(&mut f, 1, 6);
+        let compel_deck = deck(&mut f, 2, 1);
         let mut game = new(f);
         game.begin_turn(B).unwrap();
         dogma(&mut game, source);
         first(&mut game);
-        // Fewer icons: the demand either way. Eligible through Sargon: the compel and
-        // the shared effect too.
-        assert_eq!(hand(&game, A).len(), if sargon { 3 } else { 1 });
+        // Fewer icons: A always takes the demand and never the compel.
+        // Sargon adds only the shared non-demand draw.
+        assert_eq!(deck_cards(&game, Deck::base(2)), compel_deck);
+        assert_eq!(hand(&game, A).len(), 1 + usize::from(sargon));
         // B's own draw, plus the share draw Sargon's sharing earned.
         assert_eq!(hand(&game, B).len(), 1 + usize::from(sargon));
     }

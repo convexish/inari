@@ -1210,9 +1210,10 @@ struct Dogma {
     /// endorsed repeat (the victim again for a demand, else the owner).
     participant: u8,
     endorsed: bool,
+    /// Eligibility for non-demand effects, including sharing granted by Sargon.
     sharing: bool,
-    /// The opponent has fewer of the featured icon. Fixed with the first
-    /// comparison: Sargon's eligibility leaves its owner vulnerable.
+    /// The original comparison fixes demand and compel vulnerability.
+    /// True for a demand, false for a compel.
     vulnerable: bool,
     /// Waiting for the opponent's ineligibility event (Sargon replaces it).
     eligibility: bool,
@@ -1251,6 +1252,14 @@ impl ExecutionExtra {
 pub(super) type Schedule = Vec<(CardId, u16)>;
 
 impl Dogma {
+    fn opponent_executes(&self, kind: EffectKind) -> bool {
+        match kind {
+            EffectKind::Demand => self.vulnerable,
+            EffectKind::Compel => !self.vulnerable,
+            EffectKind::NonDemand => self.sharing,
+        }
+    }
+
     /// The effect at the current position, if the schedule has one.
     fn current(&self) -> Option<(CardId, u16)> {
         match ExecutionExtra::scheduled(&self.extra) {
@@ -3696,13 +3705,10 @@ impl Game {
                     dogma.demand_transfers = 0;
                     dogma.demand_returns = 0;
                 }
-                // A compel is executed by an eligible sharer, never by the
-                // owner, and earns no reward. Demands follow icon counts
-                // alone, so Sargon's owner shares and stays vulnerable.
-                let execute = match effect.kind {
-                    EffectKind::Compel => opponent && dogma.sharing,
-                    EffectKind::Demand => opponent && dogma.vulnerable,
-                    EffectKind::NonDemand => !opponent || dogma.sharing,
+                let execute = if opponent {
+                    dogma.opponent_executes(effect.kind)
+                } else {
+                    !demand
                 };
                 let sharer = dogma.participant == 0 && !demand;
                 dogma.participant += 1;
