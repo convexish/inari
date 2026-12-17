@@ -520,11 +520,6 @@ pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: 
         right,
         view,
     );
-    // Let a player who closed the dialog keep studying the board, even
-    // if a search completes or the phone rotates. Choose refocuses the hint.
-    if hint.is_some() && !view.choice_open {
-        view.focus_hint = false;
-    }
     if game.hints {
         hint_button(game, view, input, Rect::new(right, row.y, 116., row.h), 16.);
     }
@@ -548,7 +543,14 @@ fn option_pages(heights: &[f32], available: f32) -> Vec<std::ops::Range<usize>> 
 }
 
 /// Fit the dialog to the visible portion of the table, including after a pinch.
-pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mut View, vis: Rect) {
+pub(super) fn choice_window(
+    game: &mut Game,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    vis: Rect,
+    focus: Option<usize>,
+) {
     let Some(choice) = game.view.decision.as_ref() else {
         return;
     };
@@ -562,9 +564,6 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
     let header_h = (title.len() as f32 * line + 26. * s).max(68. * s);
     let footer_h = 66. * s;
     let hand = &game.view.players[private_owner(game)].hand;
-    if view.focus_hint && matches!(game.hint, Hint::Ready(_)) {
-        view.card_options = None;
-    }
     let narrowed = view
         .card_options
         .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
@@ -581,16 +580,13 @@ pub(super) fn choice_window(game: &mut Game, input: &Input, art: &Art, view: &mu
         .map(|lines| lines.len() as f32 * line + 33. * s)
         .collect();
     let pages = option_pages(&heights, vis.h - header_h - footer_h - 32. * s);
-    if view.focus_hint
-        && let Hint::Ready(index) = game.hint
+    if let Some(index) = focus
+        && let Some(position) = order.iter().position(|&i| i == index)
     {
-        if let Some(position) = order.iter().position(|&i| i == index) {
-            view.choices_page = pages
-                .iter()
-                .position(|p| p.contains(&position))
-                .unwrap_or(0);
-        }
-        view.focus_hint = false;
+        view.choices_page = pages
+            .iter()
+            .position(|p| p.contains(&position))
+            .unwrap_or(0);
     }
     view.choices_page = view.choices_page.min(pages.len() - 1);
     let page = pages[view.choices_page].clone();

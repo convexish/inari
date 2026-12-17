@@ -2910,7 +2910,15 @@ fn pile_cards(game: &Game, player: usize, pile: Pile) -> Vec<FaceId> {
 }
 
 /// Scroll a row at a time, keeping the whole hand area available for dragging.
-fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid: HandGrid) {
+fn hand(
+    game: &Game,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    area: Rect,
+    grid: HandGrid,
+    focus: bool,
+) {
     let player = private_owner(game);
     let cards = &game.view.players[player].hand;
     let HandGrid {
@@ -2927,7 +2935,7 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid
             view.hand_scroll + 1
         };
     }
-    if view.focus_hint
+    if focus
         && let Some(id) = view.suggested_card
         && let Some(position) = cards.iter().position(|&card| card == id)
     {
@@ -3099,6 +3107,30 @@ const OPTION_KEYS: [KeyCode; 9] = [
     KeyCode::Num9,
 ];
 
+impl View {
+    /// Use the unblocked input for every panel. A touch selects on release,
+    /// so keep the same targets under the finger through the tap frame.
+    fn take_hint_focus(&mut self, hint: Hint, input: &Input) -> Option<usize> {
+        let Hint::Ready(index) = hint else {
+            return None;
+        };
+        if !self.focus_hint
+            || input.press
+            || input.held
+            || input.click
+            || input.right_click
+            || input.scroll != 0.
+            || gfx::is_multitouch()
+            || (input.keys && OPTION_KEYS.into_iter().any(gfx::key_pressed))
+        {
+            return None;
+        }
+        self.focus_hint = false;
+        self.card_options = None;
+        Some(index)
+    }
+}
+
 fn hint_button(game: &mut Game, view: &mut View, input: &Input, r: Rect, size: f32) {
     let text = match game.hint {
         Hint::Idle => "Hint",
@@ -3158,7 +3190,14 @@ fn outcome_headline(game: &Game, outcome: Outcome) -> (String, Color) {
     }
 }
 
-fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
+fn choices(
+    game: &mut Game,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    r: Rect,
+    focus: Option<usize>,
+) {
     panel(r);
     let band = Rect::new(r.x + 4., r.y + 4., r.w - 8., CHOICE_HEADER_H - 3.);
     draw_rectangle(band.x, band.y, band.w, band.h, pal().strip);
@@ -3303,9 +3342,6 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
     }
     let [previous_page, next_page] = choice_pager_rects(r);
     let mut picked = clicked_option(&choice, view);
-    if view.focus_hint && matches!(game.hint, Hint::Ready(_)) {
-        view.card_options = None;
-    }
     let narrowed = view
         .card_options
         .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
@@ -3368,16 +3404,12 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
             view.tooltip = Some(text);
         }
     }
-    if view.focus_hint
-        && let Hint::Ready(index) = game.hint
-    {
-        if let Some(row) = rows
+    if let Some(index) = focus
+        && let Some(row) = rows
             .iter()
             .position(|row| row.iter().any(|&(i, _, _)| i == index))
-        {
-            view.choices_page = row / page_rows;
-        }
-        view.focus_hint = false;
+    {
+        view.choices_page = row / page_rows;
     }
     view.choices_page = view.choices_page.min(pages - 1);
     let mut shown = 0;
@@ -4648,6 +4680,7 @@ fn draw_table(
     );
     let layout = &layout;
     auto_popup(game, view, layout.mobile());
+    let focus = view.take_hint_focus(game.hint, real);
     let blocked = Input::blocked();
     // A card opened full size takes the next click, which only closes it.
     let pinned = view.pinned.is_some();
@@ -4707,12 +4740,12 @@ fn draw_table(
         middle(game, input, art, view, layout.middle);
     }
     board(game, game.human, layout.own_y, input, art, view, layout);
-    hand(game, input, art, view, layout.hand, grid);
+    hand(game, input, art, view, layout.hand, grid, focus.is_some());
     view.highlight = None;
     if layout.mobile() {
         mobile::action_bar(game, live, view, layout.choices);
     } else {
-        choices(game, live, art, view, layout.choices);
+        choices(game, live, art, view, layout.choices, focus);
     }
     let undo = if layout.mobile() {
         mobile::top_bar(game, live, view, menu, layout)
@@ -4729,7 +4762,7 @@ fn draw_table(
         };
     }
     if choosing && view.choice_open {
-        mobile::choice_window(game, real, art, view, vis);
+        mobile::choice_window(game, real, art, view, vis, focus);
     } else if popup && !expanded {
         popup_window(game, real, art, view, layout);
     } else if !expanded {
@@ -6261,6 +6294,45 @@ mod tests {
         assert_eq!(icons.iter().map(|(_, n)| n).sum::<usize>(), 6);
         stack.splay = Splay::None;
         assert!(buried_icons(&stack).is_empty());
+    }
+
+    #[test]
+    fn hint_focus_waits_through_touch_release_and_runs_once() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let card = by_code("B001").unwrap();
+        let mut view = View {
+            focus_hint: true,
+            card_options: Some(card),
+            ..View::default()
+        };
+        let idle = Input {
+            touch: true,
+            ..Input::blocked()
+        };
+        let hint = Hint::Ready(9);
+        assert_eq!(view.take_hint_focus(Hint::Searching, &idle), None);
+        for input in [
+            Input {
+                press: true,
+                held: true,
+                ..idle
+            },
+            Input { held: true, ..idle },
+            Input {
+                click: true,
+                ..idle
+            },
+        ] {
+            assert_eq!(view.take_hint_focus(hint, &input), None);
+            assert_eq!(view.card_options, Some(card));
+        }
+        assert_eq!(view.take_hint_focus(hint, &idle), Some(9));
+        assert_eq!(view.card_options, None);
+        assert_eq!(view.take_hint_focus(hint, &idle), None);
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 
     #[test]

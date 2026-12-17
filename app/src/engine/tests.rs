@@ -1442,6 +1442,36 @@ fn fixture() -> Game {
 }
 
 #[test]
+fn matching_achievement_backs_distinguish_supply_and_safe_slots() {
+    let p = Player::One;
+    let cards =
+        ["B001", "B002", "B003", "B004", "B046"].map(|code| n::Card::from_code(code).unwrap());
+    let placements = [
+        (CardId(0), Zone::AvailableAchievements),
+        (CardId(1), Zone::Safe(p)),
+        (CardId(2), Zone::Safe(p)),
+        (CardId(3), Zone::Board(p, cards[3].color)),
+        (CardId(4), Zone::Score(p)),
+    ];
+    let game = Game::new(
+        n::Position::new(cards.into(), &placements, p).unwrap(),
+        n::Expansions::UNSEEN,
+    )
+    .unwrap();
+    let options = Options::new(&game, 0, p);
+    for (id, source) in [(0, "the supply"), (1, "Safe #1"), (2, "Safe #2")] {
+        let action = Action::Achieve { card: CardId(id) };
+        assert!(game.legal_actions().contains(&action));
+        let option = options.action(action, p);
+        assert_eq!(
+            plain(&option.segs, 0, false),
+            format!("Achieve [Base 1] from {source}")
+        );
+        assert_eq!(option.card, None);
+    }
+}
+
+#[test]
 fn every_alternative_and_turn_option_has_a_readable_label() {
     let game = fixture();
     let options = Options::new(&game, 0, Player::One);
@@ -1610,7 +1640,10 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
     for (action, expected) in [
         (Action::Draw, "Draw 1"),
         (Action::Meld { card: CardId(0) }, "Meld Masonry [1]"),
-        (Action::Achieve { card: CardId(3) }, "Achieve [Base 1]"),
+        (
+            Action::Achieve { card: CardId(3) },
+            "Achieve [Base 1] from the supply",
+        ),
         (
             Action::Dogma {
                 card: CardId(0),

@@ -747,7 +747,22 @@ impl<'a> Options<'a> {
                     .max(u8::from(!self.game.position().age_zero_introduced()))
             )),
             Action::Meld { card } => self.card("Meld ", card, false),
-            Action::Achieve { card } => self.card("Achieve ", card, true),
+            Action::Achieve { card } => {
+                let pos = self.game.position();
+                let mut option = self.card("Achieve ", card, true);
+                let source = if let Some(slot) =
+                    pos.cards(Zone::Safe(p)).iter().position(|&id| id == card)
+                {
+                    format!("Safe #{}", slot + 1)
+                } else if pos.cards(Zone::AvailableAchievements).contains(&card) {
+                    "the supply".into()
+                } else {
+                    // Figures can make a public top card claimable.
+                    format!("the {} stack", pos.card(card).color.name().to_lowercase())
+                };
+                option.segs.push(text(format!(" from {source}")));
+                option
+            }
             Action::Dogma { card, auspice } => {
                 let mut option = self.card("Dogma ", card, false);
                 if auspice {
