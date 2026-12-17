@@ -843,10 +843,13 @@ enum Popup {
     Stack(usize, CardColor),
     Museums(usize),
     Pile(usize, Pile),
-    /// A player's achievements: standard cards face down, then the tokens
-    /// and issued Decrees.
+    /// A player's achievements: standard cards (tracked when enabled), then
+    /// the tokens and issued Decrees.
     Achievements(usize),
-    /// The junk: fronts for a seat the engine lets look (von Braun), else backs.
+    /// Available standard achievements in the supply.
+    AvailableAchievements,
+    /// The junk: fronts for a seat the engine lets look (von Braun), tracked
+    /// cards when enabled, else backs.
     Junk,
     Specials,
     /// Reference catalogue, or the remaining cards in draw order.
@@ -1235,7 +1238,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nOptional player aids are in Setup. Card tracking shows the cards you know in your opponent's hand, score pile and forecast. Tap a deck to switch between its remaining cards in draw order and the complete card reference. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it, or click Achieve (the trophy on phones) to see available achievements. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nOptional player aids are in Setup. Card tracking shows every uniquely known face-down card — in decks, opponent private piles, achievements, the junk and Safes. Tap a deck to switch between its remaining cards in draw order and the complete card reference. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = log_size(r.w) + 1.;
     let all = lines(&text, r.w - 28., size);
@@ -1631,36 +1634,95 @@ fn safe_popup(
         let w = step - 10.;
         let tile = Rect::new(r.x + 12. + i as f32 * step, r.y + 34., w, w * 77. / 108.);
         let legal = card.legal && game.human_turn();
-        card_back(art, card.set, card.age, tile, legal);
-        centered(
-            &format!(
-                "#{}{}",
-                i + 1,
-                if card.known.is_some() {
-                    " · known"
-                } else {
-                    ""
-                }
-            ),
-            tile.center().x,
-            tile.bottom() + 17.,
-            12.,
-            pal().muted,
-            false,
-        );
-        if tile.contains(input.mouse) {
-            view.tooltip = Some(
-                card.known
-                    .map(face_line)
-                    .unwrap_or_else(|| "Unknown secret; its front cannot be inspected.".into()),
+        let hover = tile.contains(input.mouse);
+        if game.tracking
+            && let Some(id) = card.known
+        {
+            let s = tile.w / CARD_W;
+            rrect(
+                Rect::new(tile.x + 2., tile.y + 4., tile.w, tile.h),
+                7. * s,
+                pal().card_shadow,
             );
-            if legal && input.click {
-                picked = Some(i);
+            if legal {
+                glow(tile);
+            }
+            art.draw(id, tile);
+            if legal && hover {
+                draw_rectangle_lines(
+                    tile.x - 3.,
+                    tile.y - 3.,
+                    tile.w + 6.,
+                    tile.h + 6.,
+                    10.,
+                    pal().accent,
+                );
+                draw_rectangle(tile.x, tile.y, tile.w, tile.h, Color::new(1., 1., 1., 0.12));
+            } else if legal {
+                draw_rectangle_lines(
+                    tile.x - 3.,
+                    tile.y - 3.,
+                    tile.w + 6.,
+                    tile.h + 6.,
+                    6.,
+                    pal().you,
+                );
+            }
+            centered(
+                &format!("#{}", i + 1),
+                tile.center().x,
+                tile.bottom() + 17.,
+                12.,
+                pal().muted,
+                false,
+            );
+            if hover {
+                if legal {
+                    gfx::cursor(CursorIcon::PointingHand);
+                }
+                if input.right_click || (input.touch && !legal && input.click) {
+                    view.pinned = Some(PinnedCard::new(id, input.touch));
+                } else if !input.touch {
+                    view.zoom = Some(id);
+                }
+                if legal && input.click {
+                    picked = Some(i);
+                }
+            }
+        } else {
+            card_back(art, card.set, card.age, tile, legal);
+            centered(
+                &format!(
+                    "#{}{}",
+                    i + 1,
+                    if card.known.is_some() {
+                        " · known"
+                    } else {
+                        ""
+                    }
+                ),
+                tile.center().x,
+                tile.bottom() + 17.,
+                12.,
+                pal().muted,
+                false,
+            );
+            if hover {
+                if legal {
+                    gfx::cursor(CursorIcon::PointingHand);
+                }
+                view.tooltip =
+                    Some(card.known.map(face_line).unwrap_or_else(|| {
+                        "Unknown secret; its front cannot be inspected.".into()
+                    }));
+                if legal && input.click {
+                    picked = Some(i);
+                }
             }
         }
     }
     label(
-        "Click a glowing back to select that secret.",
+        "Click a glowing secret to select it.",
         r.x + 12.,
         r.bottom() - 8.,
         11.,
@@ -2460,14 +2522,18 @@ fn achievement_chip(
             if legal {
                 " · click to achieve"
             } else {
-                " available"
+                " available\nClick to see available achievements"
             }
         ));
+        gfx::cursor(CursorIcon::PointingHand);
         if legal {
-            gfx::cursor(CursorIcon::PointingHand);
             if input.click {
                 view.clicked_achievement = option;
+            } else if input.right_click {
+                view.popup = Some(Popup::AvailableAchievements);
             }
+        } else if input.click {
+            view.popup = Some(Popup::AvailableAchievements);
         }
     }
 }
@@ -2577,6 +2643,26 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     let y = r.y + if rows < 2 { 44. } else { 51. };
     caps("Achieve", r.x + 12., y + 15., 10.5);
     let available = &supply.achievements;
+    let achieve_hit = Rect::new(r.x + 8., y, x0 - r.x - 12., 21.);
+    if achieve_hit.contains(input.mouse) {
+        draw_rectangle_lines(
+            achieve_hit.x,
+            achieve_hit.y,
+            achieve_hit.w,
+            achieve_hit.h,
+            1.,
+            pal().glow,
+        );
+        gfx::cursor(CursorIcon::PointingHand);
+        let plural = if available.len() == 1 { "" } else { "s" };
+        view.tooltip = Some(format!(
+            "Available achievements: {} card{plural}\nClick to see available achievements",
+            available.len()
+        ));
+        if input.click {
+            view.popup = Some(Popup::AvailableAchievements);
+        }
+    }
     let junked = &supply.junk;
     // Special achievements are cards, so the junk's count includes them.
     let junk_count = junked.len() + supply.junk_specials.len();
@@ -2680,6 +2766,7 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     let hit = Rect::new(x - 40., y, 80., 21.);
     if hit.contains(input.mouse) {
         draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
+        gfx::cursor(CursorIcon::PointingHand);
         let specials = supply
             .junk_specials
             .iter()
@@ -3787,21 +3874,33 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         }
         Popup::Achievements(player) => {
             let p = &game.view.players[player];
-            let mut tiles: Vec<Tile> = p
-                .achievements
-                .iter()
-                .map(|held| match *held {
-                    Held::Card(id) => Tile::Back(face(id).set, face(id).age),
-                    Held::Special(sp) => Tile::Token(
-                        Glyph::Achievement,
-                        title_case(sp.name()),
-                        Some(special_summary(sp)),
-                    ),
-                    Held::Museum(n) => {
-                        Tile::Token(Glyph::Museum, format!("Museum {}", n + 1), None)
-                    }
-                })
-                .collect();
+            let mut tiles: Vec<Tile> = if game.tracking {
+                game.tracked_cards(TrackedPile::Achievements(player))
+                    .into_iter()
+                    .map(tracked_tile)
+                    .collect()
+            } else {
+                p.achievements
+                    .iter()
+                    .filter_map(|held| match *held {
+                        Held::Card(id) => Some(Tile::Back(face(id).set, face(id).age)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            tiles.extend(p.achievements.iter().filter_map(|held| match *held {
+                Held::Card(_) => None,
+                Held::Special(sp) => Some(Tile::Token(
+                    Glyph::Achievement,
+                    title_case(sp.name()),
+                    Some(special_summary(sp)),
+                )),
+                Held::Museum(n) => Some(Tile::Token(
+                    Glyph::Museum,
+                    format!("Museum {}", n + 1),
+                    None,
+                )),
+            }));
             tiles.extend(
                 p.decrees
                     .iter()
@@ -3815,6 +3914,23 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                     p.achievement_count, game.view.achievements_needed
                 ),
             )
+        }
+        Popup::AvailableAchievements => {
+            let available = &game.view.supply.achievements;
+            let tiles: Vec<Tile> = if game.tracking {
+                game.tracked_cards(TrackedPile::AvailableAchievements)
+                    .into_iter()
+                    .map(tracked_tile)
+                    .collect()
+            } else {
+                available.iter().map(|c| Tile::Back(c.set, c.age)).collect()
+            };
+            let n = tiles.len();
+            let title = format!(
+                "Available achievements · {n} card{}",
+                if n == 1 { "" } else { "s" }
+            );
+            (tiles, Vec::new(), title)
         }
         Popup::Specials => {
             let supply = &game.view.supply;
@@ -3850,23 +3966,25 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
             let (junk, specials) = (&supply.junk, &supply.junk_specials);
             // Junked special achievements follow the other cards, drawn as
             // in an achievements popup.
-            let tiles = junk
-                .iter()
-                .map(|&id| {
-                    if supply.junk_visible {
-                        Tile::Face(id)
-                    } else {
-                        Tile::Back(face(id).set, face(id).age)
-                    }
-                })
-                .chain(specials.iter().map(|&sp| {
-                    Tile::Token(
-                        Glyph::Achievement,
-                        title_case(sp.name()),
-                        Some(special_summary(sp)),
-                    )
-                }))
-                .collect();
+            let mut tiles: Vec<Tile> = if supply.junk_visible {
+                junk.iter().map(|&id| Tile::Face(id)).collect()
+            } else if game.tracking {
+                game.tracked_cards(TrackedPile::Junk)
+                    .into_iter()
+                    .map(tracked_tile)
+                    .collect()
+            } else {
+                junk.iter()
+                    .map(|&id| Tile::Back(face(id).set, face(id).age))
+                    .collect()
+            };
+            tiles.extend(specials.iter().map(|&sp| {
+                Tile::Token(
+                    Glyph::Achievement,
+                    title_case(sp.name()),
+                    Some(special_summary(sp)),
+                )
+            }));
             let n = junk.len() + specials.len();
             let title = format!("Junk · {n} card{}", if n == 1 { "" } else { "s" });
             (tiles, Vec::new(), title)
@@ -4133,8 +4251,7 @@ fn popup_player(popup: Popup) -> Option<usize> {
         | Popup::Museums(player)
         | Popup::Pile(player, _)
         | Popup::Achievements(player) => Some(player),
-        Popup::Junk | Popup::Specials => None,
-        Popup::Deck(..) => None,
+        Popup::AvailableAchievements | Popup::Junk | Popup::Specials | Popup::Deck(..) => None,
     }
 }
 
@@ -6056,6 +6173,7 @@ impl egui::Plugin for CopyThroughWindows {
 #[cfg(test)]
 mod tests {
     use super::super::faces::by_code;
+    use super::super::table::Secret;
     use super::*;
 
     #[test]
@@ -6496,5 +6614,227 @@ mod tests {
         let pill = zoom_reset_rect(2.0, vis);
         assert!(vis.contains(vec2(pill.x, pill.y)));
         assert!(vis.contains(vec2(pill.right(), pill.bottom())));
+    }
+
+    #[test]
+    fn available_achievements_popup_opens_without_breaking_claim_clicks() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            tracking: true,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(614201)).unwrap();
+        game.view.supply.achievements = vec![
+            Claimable {
+                set: Set::Base,
+                age: 1,
+                option: Some(4),
+            },
+            Claimable {
+                set: Set::Base,
+                age: 2,
+                option: None,
+            },
+        ];
+
+        // Desktop: clicking "Achieve", clicking a non-legal chip, or right-clicking
+        // a legal chip opens Popup::AvailableAchievements; left-clicking a legal chip claims it.
+        let desktop = Layout::new(vec2(W, H), 1);
+        let sr = Rect::new(20., desktop.middle.y, 700., desktop.middle.h);
+        let row_y = sr.y + 44.;
+        let achieve_label = vec2(sr.x + 30., row_y + 10.);
+        let legal_chip = vec2(sr.x + 78. + 8., row_y + 10.);
+        let non_legal_chip = vec2(sr.x + 78. + 20. + 8., row_y + 10.);
+
+        let mut view = View::default();
+        let click_at = |mouse| Input {
+            mouse,
+            click: true,
+            ..Input::blocked()
+        };
+        supply(&game, sr, &click_at(achieve_label), &art, &mut view);
+        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+
+        let mut view = View::default();
+        supply(&game, sr, &click_at(non_legal_chip), &art, &mut view);
+        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+        assert_eq!(view.clicked_achievement, None);
+
+        let mut view = View::default();
+        supply(&game, sr, &click_at(legal_chip), &art, &mut view);
+        assert_eq!(view.clicked_achievement, Some(4));
+        assert_eq!(view.popup, None);
+
+        let mut view = View::default();
+        let right_click = Input {
+            mouse: legal_chip,
+            right_click: true,
+            ..Input::blocked()
+        };
+        supply(&game, sr, &right_click, &art, &mut view);
+        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+        assert_eq!(view.clicked_achievement, None);
+
+        // Mobile: trophy button and non-legal chip open the popup; legal chip still claims.
+        let mobile = Layout::new(vec2(390., 844.), 1);
+        let mr = mobile.mobile_supply();
+        let my = mr.y + 4. + 56.;
+        let trophy = vec2(mr.x + 19., my + 17.);
+        let m_legal = vec2(mr.x + 36. + 18., my + 17.);
+        let m_non_legal = vec2(mr.x + 36. + 36. + 18., my + 17.);
+
+        let mut view = View::default();
+        mobile::middle(&game, &click_at(trophy), &art, &mut view, &mobile);
+        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+
+        let mut view = View::default();
+        mobile::middle(&game, &click_at(m_non_legal), &art, &mut view, &mobile);
+        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+
+        let mut view = View::default();
+        mobile::middle(&game, &click_at(m_legal), &art, &mut view, &mobile);
+        assert_eq!(view.clicked_achievement, Some(4));
+        assert_eq!(view.popup, None);
+
+        // Exercise popup_window rendering for tracked and untracked achievement/junk popups.
+        for tracking in [false, true] {
+            game.tracking = tracking;
+            for popup in [
+                Popup::AvailableAchievements,
+                Popup::Achievements(0),
+                Popup::Junk,
+            ] {
+                let mut view = View {
+                    popup: Some(popup),
+                    ..View::default()
+                };
+                popup_window(&game, &Input::blocked(), &art, &mut view, &desktop);
+                assert_eq!(view.popup, Some(popup));
+                assert!(view.popup_rect.is_some());
+            }
+        }
+
+        std::fs::remove_file(game.path.clone()).unwrap();
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn safe_popup_shows_tracked_faces_and_zoom_when_tracking_is_on() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            tracking: false,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(614202)).unwrap();
+        let archery = by_code("B001").unwrap();
+        game.view.players[0].safe = vec![
+            Secret {
+                set: Set::Base,
+                age: 1,
+                known: Some(archery),
+                legal: false,
+            },
+            Secret {
+                set: Set::Base,
+                age: 2,
+                known: None,
+                legal: false,
+            },
+        ];
+        let anchor = Rect::new(40., 40., 60., 28.);
+        let r = safe_popup_rect(anchor, 2, W);
+        let known_center = vec2(r.x + 12. + 54., r.y + 34. + 38.);
+        let unknown_center = vec2(r.x + 12. + 118. + 54., r.y + 34. + 38.);
+
+        // Tracking off: known secret still renders as a back with tooltip only.
+        let mut view = View {
+            safe: Some((0, anchor)),
+            ..View::default()
+        };
+        let hover_known = Input {
+            mouse: known_center,
+            ..Input::blocked()
+        };
+        safe_popup(&mut game, &hover_known, &art, &mut view, false, W);
+        assert_eq!(view.zoom, None);
+        assert!(view.pinned.is_none());
+        assert_eq!(view.tooltip, Some(face_line(archery)));
+
+        // Tracking on: hovering a known secret previews it enlarged; right-click or
+        // touch tap pins it full size; unknown secret keeps its hidden tooltip.
+        game.tracking = true;
+        let mut view = View {
+            safe: Some((0, anchor)),
+            ..View::default()
+        };
+        safe_popup(&mut game, &hover_known, &art, &mut view, false, W);
+        assert_eq!(view.zoom, Some(archery));
+        assert!(view.pinned.is_none());
+        assert_eq!(view.tooltip, None);
+
+        let mut view = View {
+            safe: Some((0, anchor)),
+            ..View::default()
+        };
+        let right_click = Input {
+            mouse: known_center,
+            right_click: true,
+            ..Input::blocked()
+        };
+        safe_popup(&mut game, &right_click, &art, &mut view, false, W);
+        assert_eq!(view.zoom, None);
+        assert_eq!(view.pinned.as_ref().map(|p| p.id), Some(archery));
+
+        let mut view = View {
+            safe: Some((0, anchor)),
+            safe_pinned: true,
+            ..View::default()
+        };
+        let touch_tap = Input {
+            mouse: known_center,
+            click: true,
+            touch: true,
+            ..Input::blocked()
+        };
+        safe_popup(&mut game, &touch_tap, &art, &mut view, true, W);
+        assert_eq!(view.pinned.as_ref().map(|p| p.id), Some(archery));
+        assert!(view.safe.is_some());
+
+        let mut view = View {
+            safe: Some((0, anchor)),
+            ..View::default()
+        };
+        let hover_unknown = Input {
+            mouse: unknown_center,
+            ..Input::blocked()
+        };
+        safe_popup(&mut game, &hover_unknown, &art, &mut view, false, W);
+        assert_eq!(view.zoom, None);
+        assert!(view.pinned.is_none());
+        assert_eq!(
+            view.tooltip.as_deref(),
+            Some("Unknown secret; its front cannot be inspected.")
+        );
+
+        std::fs::remove_file(game.path.clone()).unwrap();
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 }

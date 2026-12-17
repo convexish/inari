@@ -296,16 +296,49 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
         }
     }
     let y = deck_y + 56.;
-    art.glyph(Glyph::Achievement, r.x + 6., y + 6., 24., pal().accent);
+    let achieve = Rect::new(r.x + 4., y, 30., 35.);
+    let achieve_hover = achieve.contains(input.mouse);
+    boxed(
+        achieve,
+        5.,
+        if achieve_hover {
+            pal().hover
+        } else {
+            pal().strip
+        },
+        if achieve_hover {
+            pal().accent
+        } else {
+            pal().line
+        },
+    );
+    art.glyph(
+        Glyph::Achievement,
+        achieve.x + 3.,
+        achieve.y + 6.,
+        24.,
+        pal().accent,
+    );
     let more = Rect::new(r.right() - 156., y, 88., 35.);
     let junk = Rect::new(more.right() + 4., y, 58., 35.);
     let available = &supply.achievements;
-    if available.is_empty() {
-        label("None available", r.x + 38., y + 23., 16., pal().muted);
+    if achieve_hover {
+        gfx::cursor(CursorIcon::PointingHand);
+        view.tooltip = Some(format!(
+            "Available achievements: {} card{}\nClick to see available achievements",
+            available.len(),
+            if available.len() == 1 { "" } else { "s" }
+        ));
+        if input.click {
+            view.popup = Some(Popup::AvailableAchievements);
+        }
     }
-    let step = ((more.x - r.x - 36.) / available.len().max(1) as f32).min(36.);
+    if available.is_empty() {
+        label("None available", r.x + 40., y + 23., 16., pal().muted);
+    }
+    let step = ((more.x - r.x - 38.) / available.len().max(1) as f32).min(36.);
     for (i, &claim) in available.iter().enumerate() {
-        let x = r.x + 34. + i as f32 * step;
+        let x = r.x + 36. + i as f32 * step;
         let tile = Rect::new(x + 1., y + 1., step - 2., 32.);
         achievement_chip(game, input, view, claim, tile, step);
     }

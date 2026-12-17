@@ -2491,11 +2491,186 @@ fn tracking_uses_only_the_viewers_unique_candidates_and_draw_order() {
             }
             mixed_deck |= shown.first().is_some_and(|c| c.known.is_none())
                 && shown.last().is_some_and(|c| c.known.is_some());
+            for (pile, zone) in [
+                (
+                    TrackedPile::Achievements(0),
+                    Zone::Achievements(Player::One),
+                ),
+                (
+                    TrackedPile::Achievements(1),
+                    Zone::Achievements(Player::Two),
+                ),
+                (TrackedPile::Junk, Zone::Junk),
+                (
+                    TrackedPile::AvailableAchievements,
+                    Zone::AvailableAchievements,
+                ),
+            ] {
+                let shown = tracked_cards(game, viewer, false, pile);
+                let mut expected = tracker
+                    .belief(zone)
+                    .into_iter()
+                    .map(|slot| {
+                        (
+                            slot.back.age,
+                            Set::from(slot.back.set),
+                            slot.known().map(|id| face_of(game, id)),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort();
+                assert_eq!(
+                    shown
+                        .iter()
+                        .map(|c| (c.age, c.set, c.known))
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
         }
         m.apply(m.random_step(step).unwrap()).unwrap();
     }
     assert_eq!(seen, [true; 3]);
     assert!(mixed_deck);
+}
+
+#[test]
+fn tracking_exposes_unique_identities_in_junk_and_achievements() {
+    let cards = vec![
+        n::Card::from_code("B001").unwrap(), // Age 1 Red (public on board -> uniquely pins B002)
+        n::Card::from_code("B002").unwrap(), // Age 1 in AvailableAchievements
+        n::Card::from_code("B016").unwrap(), // Age 2 in AvailableAchievements (unknown vs B017)
+        n::Card::from_code("B017").unwrap(), // Age 2 in Deck
+        n::Card::from_code("B026").unwrap(), // Age 3 Red (public on board -> uniquely pins B027)
+        n::Card::from_code("B027").unwrap(), // Age 3 in Junk
+        n::Card::from_code("B036").unwrap(), // Age 4 in Junk (unknown vs B037)
+        n::Card::from_code("B037").unwrap(), // Age 4 in Deck
+        n::Card::from_code("B046").unwrap(), // Age 5 in P1 hand (pins B047 for P1 only)
+        n::Card::from_code("B047").unwrap(), // Age 5 in P1 Achievements
+        n::Card::from_code("B056").unwrap(), // Age 6 in P1 Achievements (unknown vs B057)
+        n::Card::from_code("B057").unwrap(), // Age 6 in Deck
+    ];
+    let game = Game::new(
+        n::Position::new(
+            cards,
+            &[
+                (CardId(0), Zone::Board(Player::One, n::Color::Red)),
+                (CardId(1), Zone::AvailableAchievements),
+                (CardId(2), Zone::AvailableAchievements),
+                (CardId(3), Zone::Deck(n::Deck::base(2))),
+                (CardId(4), Zone::Board(Player::Two, n::Color::Red)),
+                (CardId(5), Zone::Junk),
+                (CardId(6), Zone::Junk),
+                (CardId(7), Zone::Deck(n::Deck::base(4))),
+                (CardId(8), Zone::Hand(Player::One)),
+                (CardId(9), Zone::Achievements(Player::One)),
+                (CardId(10), Zone::Achievements(Player::One)),
+                (CardId(11), Zone::Deck(n::Deck::base(6))),
+            ],
+            Player::One,
+        )
+        .unwrap(),
+        n::Expansions::BASE,
+    )
+    .unwrap()
+    .with_tracking()
+    .unwrap();
+
+    for viewer in 0..2 {
+        assert_eq!(
+            tracked_cards(&game, viewer, false, TrackedPile::AvailableAchievements),
+            [
+                TrackedCard {
+                    set: Set::Base,
+                    age: 1,
+                    known: Some(face_of(&game, CardId(1))),
+                },
+                TrackedCard {
+                    set: Set::Base,
+                    age: 2,
+                    known: None,
+                },
+            ]
+        );
+        assert_eq!(
+            tracked_cards(&game, viewer, false, TrackedPile::Junk),
+            [
+                TrackedCard {
+                    set: Set::Base,
+                    age: 3,
+                    known: Some(face_of(&game, CardId(5))),
+                },
+                TrackedCard {
+                    set: Set::Base,
+                    age: 4,
+                    known: None,
+                },
+            ]
+        );
+    }
+    // P1 sees B046 in hand so P1 uniquely knows B047 in their achievements; P2 does not.
+    assert_eq!(
+        tracked_cards(&game, 0, false, TrackedPile::Achievements(0)),
+        [
+            TrackedCard {
+                set: Set::Base,
+                age: 5,
+                known: Some(face_of(&game, CardId(9))),
+            },
+            TrackedCard {
+                set: Set::Base,
+                age: 6,
+                known: None,
+            },
+        ]
+    );
+    assert_eq!(
+        tracked_cards(&game, 1, false, TrackedPile::Achievements(0)),
+        [
+            TrackedCard {
+                set: Set::Base,
+                age: 5,
+                known: None,
+            },
+            TrackedCard {
+                set: Set::Base,
+                age: 6,
+                known: None,
+            },
+        ]
+    );
+
+    // During a Martian Internet subgame, peeking uses parent_tracker for player
+    // achievements and the live tracker for shared supply zones (junk, available).
+    const SEED: u64 = 245;
+    let mut m = Match::with_subgames(n::Expansions::ARTIFACTS, SEED, true).unwrap();
+    let mut checked_subgame = false;
+    for k in 0..2000 {
+        if m.game().subgame_depth() > 0 {
+            let g = m.game();
+            for viewer in 0..2 {
+                let live = g.tracker(player(viewer)).unwrap();
+                let parent = g.parent_tracker(1, player(viewer)).unwrap();
+                assert_eq!(
+                    tracked_cards(g, viewer, true, TrackedPile::Achievements(0)).len(),
+                    parent.belief(Zone::Achievements(Player::One)).len()
+                );
+                assert_eq!(
+                    tracked_cards(g, viewer, true, TrackedPile::Junk).len(),
+                    live.belief(Zone::Junk).len()
+                );
+                assert_eq!(
+                    tracked_cards(g, viewer, true, TrackedPile::AvailableAchievements).len(),
+                    live.belief(Zone::AvailableAchievements).len()
+                );
+            }
+            checked_subgame = true;
+            break;
+        }
+        let step = m.random_step(SEED * 100_003 + k).unwrap();
+        m.apply(step).unwrap();
+    }
+    assert!(checked_subgame);
 }
 
 #[test]

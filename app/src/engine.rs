@@ -164,8 +164,9 @@ fn view_with_log(
     }
 }
 
-/// Only materialize the open pile. Decks are shared with a subgame, but
-/// the parent boards have their own private piles and observer knowledge.
+/// Only materialize the open pile. Supply piles (decks, junk and available
+/// achievements) are shared with a subgame, while parent boards have their
+/// own player piles and observer knowledge.
 pub fn tracked_cards(
     game: &Game,
     viewer: usize,
@@ -173,21 +174,27 @@ pub fn tracked_cards(
     pile: TrackedPile,
 ) -> Vec<TrackedCard> {
     let viewer = player(viewer);
-    let zone = match pile {
+    let (zone, player_pile) = match pile {
         TrackedPile::Deck(set, age) => {
             let set = n::CardSet::ALL
                 .into_iter()
                 .find(|&s| Set::from(s) == set)
                 .unwrap();
-            Zone::Deck(n::Deck { set, age })
+            (Zone::Deck(n::Deck { set, age }), false)
         }
-        TrackedPile::Private(p, pile) => match pile {
-            Pile::Hand => Zone::Hand(player(p)),
-            Pile::Score => Zone::Score(player(p)),
-            Pile::Forecast => Zone::Forecast(player(p)),
-        },
+        TrackedPile::Private(p, pile) => (
+            match pile {
+                Pile::Hand => Zone::Hand(player(p)),
+                Pile::Score => Zone::Score(player(p)),
+                Pile::Forecast => Zone::Forecast(player(p)),
+            },
+            true,
+        ),
+        TrackedPile::Achievements(p) => (Zone::Achievements(player(p)), true),
+        TrackedPile::Junk => (Zone::Junk, false),
+        TrackedPile::AvailableAchievements => (Zone::AvailableAchievements, false),
     };
-    let tracker = if peek && matches!(pile, TrackedPile::Private(..)) {
+    let tracker = if peek && player_pile {
         game.parent_tracker(1, viewer)
     } else {
         game.tracker(viewer)

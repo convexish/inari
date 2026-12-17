@@ -82,10 +82,13 @@ pub enum Pile {
     Score,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackedPile {
     Deck(Set, u8),
     Private(usize, Pile),
+    Achievements(usize),
+    Junk,
+    AvailableAchievements,
 }
 
 /// A tracker's public back and, only for a unique candidate, its face.
