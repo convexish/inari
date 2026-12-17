@@ -11,8 +11,8 @@ use inno_engine::{
 
 use super::faces::{COLORS, FaceId, ICONS, Lead, Set, by_code, face, paragraphs, stack_index};
 use super::table::{
-    Claimable, DecisionView, DeckRow, Entry, Held, OptionView, Outcome, PlayerView, Secret, Seg,
-    StackView, SupplyView, TableView, name, title_case,
+    Claimable, DecisionView, DeckRow, Entry, Held, OptionView, Outcome, Pile, PlayerView, Secret,
+    Seg, StackView, SupplyView, TableView, TrackedCard, TrackedPile, name, title_case,
 };
 
 /// The face of an engine card, by publisher code.
@@ -162,6 +162,53 @@ fn view_with_log(
             Vec::new()
         },
     }
+}
+
+/// Only materialize the open pile. Decks are shared with a subgame, but
+/// the parent boards have their own private piles and observer knowledge.
+pub fn tracked_cards(
+    game: &Game,
+    viewer: usize,
+    peek: bool,
+    pile: TrackedPile,
+) -> Vec<TrackedCard> {
+    let viewer = player(viewer);
+    let zone = match pile {
+        TrackedPile::Deck(set, age) => {
+            let set = n::CardSet::ALL
+                .into_iter()
+                .find(|&s| Set::from(s) == set)
+                .unwrap();
+            Zone::Deck(n::Deck { set, age })
+        }
+        TrackedPile::Private(p, pile) => match pile {
+            Pile::Hand => Zone::Hand(player(p)),
+            Pile::Score => Zone::Score(player(p)),
+            Pile::Forecast => Zone::Forecast(player(p)),
+        },
+    };
+    let tracker = if peek && matches!(pile, TrackedPile::Private(..)) {
+        game.parent_tracker(1, viewer)
+    } else {
+        game.tracker(viewer)
+    };
+    // Unordered beliefs are already anonymized by the tracker. Never pair
+    // their slots with physical card IDs or sort by an unknown front.
+    let mut cards: Vec<_> = tracker
+        .into_iter()
+        .flat_map(|t| t.belief(zone))
+        .map(|slot| TrackedCard {
+            set: Set::from(slot.back.set),
+            age: slot.back.age,
+            known: slot.known().map(|id| face_of(game, id)),
+        })
+        .collect();
+    if matches!(pile, TrackedPile::Deck(..)) {
+        cards.reverse(); // The engine draws from the end.
+    } else {
+        cards.sort_by_key(|c| (c.age, c.set, c.known));
+    }
+    cards
 }
 
 fn decree(d: Decree) -> &'static str {

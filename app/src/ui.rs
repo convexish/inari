@@ -28,8 +28,8 @@ use super::session::{Game, Options, Settings, fresh_seed, parse_optional_seed};
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
-    Claimable, DecisionView, DeckRow, Entry, Held, Outcome, Seg, StackView, decree_text, name,
-    plain, title_case,
+    Claimable, DecisionView, DeckRow, Entry, Held, Outcome, Pile, Seg, StackView, TrackedCard,
+    TrackedPile, decree_text, name, plain, title_case,
 };
 use super::theme::{Control, Palette, Theme, rgba};
 
@@ -802,6 +802,7 @@ struct View {
     /// A tapped tooltip or clicked splay arrow stays open until dismissed.
     pinned_tooltip: Option<(String, TooltipIcons, Vec2)>,
     popup: Option<Popup>,
+    deck_reference: bool,
     deck_set: usize,
     /// How far the popup's title bar has been dragged from the centre.
     popup_offset: Vec2,
@@ -834,13 +835,6 @@ struct View {
     log: Option<LogCache>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Pile {
-    Hand,
-    Forecast,
-    Score,
-}
-
 /// Windows over the table; the choice panel stays usable beneath them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Popup {
@@ -853,7 +847,7 @@ enum Popup {
     /// The junk: fronts for a seat the engine lets look (von Braun), else backs.
     Junk,
     Specials,
-    /// Every card of one set and age: a reference, not the deck's contents.
+    /// Reference catalogue, or the remaining cards in draw order.
     Deck(Set, u8),
 }
 
@@ -1239,7 +1233,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nOptional player aids are in Setup. Card tracking shows the cards you know in your opponent's hand, score pile and forecast. Tap a deck to switch between its remaining cards in draw order and the complete card reference.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = log_size(r.w) + 1.;
     let all = lines(&text, r.w - 28., size);
@@ -2355,13 +2349,26 @@ fn zone_interaction(
     }
 }
 
-fn deck_target(input: &Input, view: &mut View, set: Set, age: u8, n: usize, hit: Rect) {
+fn deck_target(
+    game: &Game,
+    input: &Input,
+    view: &mut View,
+    set: Set,
+    age: u8,
+    n: usize,
+    hit: Rect,
+) {
     if hit.contains(input.mouse) {
         draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
         view.tooltip = Some(format!(
-            "{} {age} deck: {n} card{} left\nClick for card reference",
+            "{} {age} deck: {n} card{} left\n{}",
             set.name(),
             if n == 1 { "" } else { "s" },
+            if game.tracking {
+                "Click for tracking and card reference"
+            } else {
+                "Click for card reference"
+            },
         ));
         if input.click {
             view.popup = Some(Popup::Deck(set, age));
@@ -2502,7 +2509,7 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             targets.push((*set, n, Rect::new(nx - 2., ny - 9., cell, 10.)));
         }
         for (set, n, hit) in targets {
-            deck_target(input, view, set, age as u8, n, hit);
+            deck_target(game, input, view, set, age as u8, n, hit);
         }
     }
 
@@ -3569,6 +3576,11 @@ enum Tile {
     Decree(String, CardColor),
 }
 
+fn tracked_tile(card: TrackedCard) -> Tile {
+    card.known
+        .map_or(Tile::Back(card.set, card.age), Tile::Face)
+}
+
 fn position_captions(n: usize) -> Vec<String> {
     (0..n)
         .map(|i| match i {
@@ -3590,6 +3602,15 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         "Opponent's"
     };
     let (tiles, captions, title): (Vec<Tile>, Vec<String>, String) = match popup {
+        Popup::Deck(set, age) if game.tracking && !view.deck_reference => {
+            let cards = game.tracked_cards(TrackedPile::Deck(set, age));
+            let n = cards.len();
+            (
+                cards.into_iter().map(tracked_tile).collect(),
+                position_captions(n),
+                format!("{} {age} · {n} left", set.name()),
+            )
+        }
         Popup::Deck(set, age) => {
             let mut cards: Vec<_> = faces()
                 .iter()
@@ -3747,30 +3768,31 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                     p.score_total
                 ),
             };
-            (
+            let tiles = if faces {
+                cards.into_iter().map(Tile::Face).collect()
+            } else if game.tracking {
+                game.tracked_cards(TrackedPile::Private(player, pile))
+                    .into_iter()
+                    .map(tracked_tile)
+                    .collect()
+            } else {
                 cards
-                    .iter()
-                    .map(|&id| {
-                        if faces {
-                            Tile::Face(id)
-                        } else {
-                            let c = face(id);
-                            Tile::Back(c.set, c.age)
-                        }
-                    })
-                    .collect(),
-                Vec::new(),
-                title,
-            )
+                    .into_iter()
+                    .map(|id| Tile::Back(face(id).set, face(id).age))
+                    .collect()
+            };
+            (tiles, Vec::new(), title)
         }
     };
-    if tiles.is_empty() && matches!(popup, Popup::Deck(..) | Popup::Stack(..)) {
+    if tiles.is_empty() && matches!(popup, Popup::Stack(..)) {
         view.popup = None;
         return;
     }
     let n = tiles.len().max(1);
     let caption_h = if captions.is_empty() { 12. } else { 34. };
-    let (room_w, room_h) = (area.w - 48., area.h - 80.);
+    let switch = game.tracking && matches!(popup, Popup::Deck(..));
+    let tabs_h = if switch { 42. } else { 0. };
+    let (room_w, room_h) = (area.w - 48., area.h - 80. - tabs_h);
     let (per_row, cw, ch) = if popup == Popup::Specials {
         // Names need more horizontal space than playing cards. Lay the
         // tokens out as rows with the set emblem beside each label.
@@ -3798,7 +3820,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     let pw = (per_row as f32 * (cw + 14.) + 34.)
         .max(measure_face(&title, 16., Face::Title) + 76.)
         .min(area.w);
-    let ph = 60. + rows as f32 * (ch + caption_h) + 10.;
+    let ph = tabs_h + 60. + rows as f32 * (ch + caption_h) + 10.;
     // Centred over the table, then wherever its title bar was dragged; the
     // title bar always stays on the table so it can be dragged back.
     let x = area.x + (area.w - pw) / 2. + view.popup_offset.x;
@@ -3831,6 +3853,25 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         pal().accent,
         Face::Title,
     );
+    if switch {
+        let w = (r.w - 38.) / 2.;
+        for (i, text) in ["Tracking", "Card reference"].into_iter().enumerate() {
+            let tab = Rect::new(r.x + 16. + i as f32 * (w + 6.), r.y + 46., w, 36.);
+            let reference = i == 1;
+            if input.button(
+                text,
+                tab,
+                true,
+                if view.deck_reference == reference {
+                    Style::Primary
+                } else {
+                    Style::Secondary
+                },
+            ) {
+                view.deck_reference = reference;
+            }
+        }
+    }
     let close = Rect::new(r.right() - 38., r.y + 8., 28., 28.);
     let close_hover = close.contains(input.mouse);
     // Selectable text beneath stays out of reach; the title bar drags.
@@ -3856,13 +3897,19 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     );
     centered("×", close.center().x, close.y + 21., 20., pal().ink, true);
     if tiles.is_empty() {
-        label("Empty", r.x + 24., r.y + 58. + ch / 2., 16., pal().muted);
+        label(
+            "Empty",
+            r.x + 24.,
+            r.y + tabs_h + 58. + ch / 2.,
+            16.,
+            pal().muted,
+        );
     }
     for (i, tile) in tiles.iter().enumerate() {
         let (col, row) = (i % per_row, i / per_row);
         let cr = Rect::new(
             r.center().x - per_row as f32 * (cw + 14.) / 2. + 7. + col as f32 * (cw + 14.),
-            r.y + 58. + row as f32 * (ch + caption_h),
+            r.y + tabs_h + 58. + row as f32 * (ch + caption_h),
             cw,
             ch,
         );
@@ -4700,7 +4747,7 @@ fn strength_slider(
     );
 }
 
-const SETUP_H: f32 = 836.;
+const SETUP_H: f32 = 910.;
 const SETUP_MAX_W: f32 = 752.;
 
 /// On a landscape phone, place preferences and saves alongside the new
@@ -4711,7 +4758,7 @@ fn setup_layout(window: Vec2) -> (Vec2, Rect) {
     let (panel_h, min_w, max_w, margin) = if split {
         (504., 916., 1112., 10.)
     } else {
-        (SETUP_H, 400., SETUP_MAX_W, (24. * aspect).clamp(12., 24.))
+        (SETUP_H, 436., SETUP_MAX_W, (24. * aspect).clamp(12., 24.))
     };
     let h = (panel_h + 2. * margin).max(min_w / aspect);
     let size = vec2(h * aspect, h);
@@ -4813,6 +4860,20 @@ fn setup(
         }
     }
     y += section_h + second_row;
+
+    label("Player aids", x, y + 14., caption, pal().muted);
+    if button(
+        &format!(
+            "Card tracking: {}",
+            if settings.tracking { "on" } else { "off" }
+        ),
+        Rect::new(x, y + 22., half, button_h),
+        true,
+        style(settings.tracking),
+    ) {
+        settings.tracking = !settings.tracking;
+    }
+    y += section_h;
 
     let prefs_x = x;
     let x = if split {
@@ -5441,6 +5502,11 @@ impl App {
         }
         if let Some(g) = &mut self.game {
             let settings = &self.settings;
+            if g.tracking != settings.tracking {
+                g.tracking = settings.tracking;
+                self.view.deck_reference = false;
+                self.view.pinned = None;
+            }
             if !self.menu && (g.sims != settings.sims || g.temperature != settings.temperature) {
                 g.set_sims(settings.sims);
                 g.set_temperature(settings.temperature);
@@ -5544,7 +5610,8 @@ impl App {
                 });
             }
         }
-        let theme = self.settings.theme;
+        let preferences = |s: &Settings| (s.theme, s.tracking);
+        let previous = preferences(&self.settings);
         let busy = self.is_opening() || self.game.as_ref().is_some_and(Game::thinking);
         table_background(&self.art, self.setup_camera.size);
         let action = setup(
@@ -5556,8 +5623,8 @@ impl App {
             &self.error,
             panel,
         );
-        // A theme applies at once and is remembered without starting a game.
-        if self.settings.theme != theme
+        // Remember display preferences even if no game is started.
+        if preferences(&self.settings) != previous
             && let Err(message) = self.settings.save()
         {
             self.error = message;

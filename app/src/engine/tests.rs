@@ -2441,6 +2441,64 @@ fn photography_echo_forecast_meld_is_not_labeled_as_promotion() {
 }
 
 #[test]
+fn tracking_uses_only_the_viewers_unique_candidates_and_draw_order() {
+    // This deal reaches a partially known hand, score and forecast reveals,
+    // and a deck with known bottom cards but an unknown top.
+    let mut m = Match::new(n::Expansions::from_bits(31).unwrap(), 1).unwrap();
+    let mut seen = [false; 3];
+    let mut mixed_deck = false;
+    for step in 0..=153 {
+        let game = m.game();
+        for viewer in 0..2 {
+            let tracker = game.tracker(player(viewer)).unwrap();
+            let opponent = player(1 - viewer);
+            for (i, (pile, zone)) in [
+                (Pile::Hand, Zone::Hand(opponent)),
+                (Pile::Score, Zone::Score(opponent)),
+                (Pile::Forecast, Zone::Forecast(opponent)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let shown =
+                    tracked_cards(game, viewer, false, TrackedPile::Private(1 - viewer, pile));
+                let mut expected = tracker
+                    .belief(zone)
+                    .into_iter()
+                    .map(|slot| {
+                        (
+                            slot.back.age,
+                            Set::from(slot.back.set),
+                            slot.known().map(|id| face_of(game, id)),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort();
+                assert_eq!(
+                    shown
+                        .iter()
+                        .map(|c| (c.age, c.set, c.known))
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                seen[i] |= shown.iter().any(|card| card.known.is_some());
+            }
+            let deck = Zone::Deck(n::Deck::base(4));
+            let shown = tracked_cards(game, viewer, false, TrackedPile::Deck(Set::Base, 4));
+            assert_eq!(shown.len(), game.position().cards(deck).len());
+            for (card, slot) in shown.iter().zip(tracker.belief(deck).iter().rev()) {
+                assert_eq!(card.known, slot.known().map(|id| face_of(game, id)));
+            }
+            mixed_deck |= shown.first().is_some_and(|c| c.known.is_none())
+                && shown.last().is_some_and(|c| c.known.is_some());
+        }
+        m.apply(m.random_step(step).unwrap()).unwrap();
+    }
+    assert_eq!(seen, [true; 3]);
+    assert!(mixed_deck);
+}
+
+#[test]
 fn meld_buttons_follow_the_hand_and_keep_native_action_indices() {
     let mut m = dealt(n::Expansions::BASE, 7);
     let mut reordered = false;

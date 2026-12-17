@@ -75,6 +75,27 @@ pub enum Held {
     Museum(u8),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pile {
+    Hand,
+    Forecast,
+    Score,
+}
+
+#[derive(Clone, Copy)]
+pub enum TrackedPile {
+    Deck(Set, u8),
+    Private(usize, Pile),
+}
+
+/// A tracker's public back and, only for a unique candidate, its face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackedCard {
+    pub set: Set,
+    pub age: u8,
+    pub known: Option<FaceId>,
+}
+
 /// One secret in a Safe, oldest first: its back, the front if this viewer
 /// has learned it, and whether clicking it is a legal choice now.
 #[derive(Clone, PartialEq, Debug)]

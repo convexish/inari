@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::engine;
 use super::strength;
-use super::table::TableView;
+use super::table::{TableView, TrackedCard, TrackedPile};
 use super::theme::Theme;
 
 /// Setup, relative to the working directory. Windows starts in the exe's
@@ -204,6 +204,7 @@ pub struct Settings {
     pub two_player: bool,
     pub auto_switch: bool,
     pub theme: Theme,
+    pub tracking: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -223,6 +224,7 @@ impl Default for Settings {
             two_player: false,
             auto_switch: true,
             theme: Theme::default(),
+            tracking: false,
         }
     }
 }
@@ -588,6 +590,7 @@ impl Play {
 }
 
 pub struct Game {
+    pub tracking: bool,
     play: Play,
     pub seed: u64,
     pub path: PathBuf,
@@ -678,6 +681,7 @@ impl Game {
             path,
             human,
             two_player,
+            tracking: settings.tracking,
             auto_switch: settings.auto_switch,
             sims: settings.sims,
             temperature: settings.temperature,
@@ -793,6 +797,13 @@ impl Game {
         if enabled {
             self.follow_decision();
             self.refresh();
+        }
+    }
+    pub fn tracked_cards(&self, pile: TrackedPile) -> Vec<TrackedCard> {
+        if self.tracking {
+            engine::tracked_cards(self.play.m.game(), self.human, self.view.peeking, pile)
+        } else {
+            Vec::new()
         }
     }
     pub fn thinking(&self) -> bool {
@@ -1448,6 +1459,7 @@ mod tests {
         }
         assert!(seen.iter().all(|&hit| hit));
         let legacy: Settings = serde_json::from_str(r#"{"weights":"old.bin","sims":256}"#).unwrap();
+        assert!(!legacy.tracking);
         assert_eq!(legacy.sims, 256);
         assert!(!legacy.random_expansions);
         assert!(!legacy.echoes);

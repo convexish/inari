@@ -292,7 +292,7 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
                 if n == 0 { pal().muted } else { pal().ink },
                 true,
             );
-            deck_target(input, view, deck.set, age as u8, n, cell);
+            deck_target(game, input, view, deck.set, age as u8, n, cell);
         }
     }
     let y = deck_y + 56.;
