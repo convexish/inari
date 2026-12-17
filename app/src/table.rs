@@ -133,8 +133,8 @@ pub struct DeckRow {
 pub struct Claimable {
     pub set: Set,
     pub age: u8,
-    /// Clicking it claims it now.
-    pub legal: bool,
+    /// Native action for this exact supply tile, if claimable by the viewer.
+    pub option: Option<usize>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -168,6 +168,31 @@ pub struct DecisionView {
     pub player: usize,
     pub prompt: Vec<Seg>,
     pub options: Vec<OptionView>,
+}
+
+impl DecisionView {
+    /// Reorder only the slots naming visible hand cards. Returns native option
+    /// indices so the engine, keyboard shortcuts, and hints stay aligned.
+    pub fn display_order(&self, hand: &[FaceId]) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.options.len()).collect();
+        let mut by_hand: Vec<_> = self
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(index, option)| {
+                let card = option.card?;
+                hand.iter()
+                    .position(|&id| id == card)
+                    .map(|pos| (pos, index))
+            })
+            .collect();
+        let slots: Vec<_> = by_hand.iter().map(|&(_, index)| index).collect();
+        by_hand.sort_unstable();
+        for (slot, (_, index)) in slots.into_iter().zip(by_hand) {
+            order[slot] = index;
+        }
+        order
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

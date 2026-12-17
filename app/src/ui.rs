@@ -28,7 +28,8 @@ use super::session::{Game, Options, Settings, fresh_seed, parse_optional_seed};
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
-    DeckRow, Entry, Held, Outcome, Seg, StackView, decree_text, name, plain, title_case,
+    Claimable, DecisionView, DeckRow, Entry, Held, Outcome, Seg, StackView, decree_text, name,
+    plain, title_case,
 };
 use super::theme::{Control, Palette, Theme, rgba};
 
@@ -45,7 +46,7 @@ const CARD_W: f32 = 210.;
 const CARD_H: f32 = 150.;
 const OPP_Y: f32 = 52.;
 const STRIP_GAP: f32 = 10.;
-const HAND_GAP: f32 = 4.;
+const HAND_GAP: f32 = 8.;
 
 thread_local! {
     /// Physical pixels per layout unit: sprites are rasterized at this density.
@@ -282,6 +283,10 @@ impl Input {
         }
     }
     fn button(&self, text: &str, r: Rect, enabled: bool, style: Style) -> bool {
+        let size = if r.h < 34. { 14. } else { 16. };
+        self.button_sized(text, r, enabled, style, size)
+    }
+    fn button_sized(&self, text: &str, r: Rect, enabled: bool, style: Style, size: f32) -> bool {
         let hover = enabled && r.contains(self.mouse);
         let p = pal();
         let Control { fill, edge, ink } = match (enabled, style, hover) {
@@ -314,9 +319,8 @@ impl Input {
             gfx::cursor(CursorIcon::PointingHand);
         }
         boxed(r, 5., fill, edge);
-        let size = if r.h < 34. { 14. } else { 16. };
         let bold = !matches!(style, Style::Secondary);
-        let text = shorten(text, r.w - 16., size);
+        let text = shorten(text, r.w - 16f32.min(size), size);
         centered(
             &text,
             r.center().x,
@@ -790,7 +794,7 @@ struct View {
     card_options: Option<FaceId>,
     /// Card opened full size by a right click; the next click closes it.
     pinned: Option<PinnedCard>,
-    clicked_achievement: Option<(u8, Set)>,
+    clicked_achievement: Option<usize>,
     /// Stays open while the pointer moves from a Safe stat into its card backs.
     safe: Option<(usize, Rect)>,
     /// Safe popup was opened by a tap on touch and stays open until dismissed.
@@ -1366,17 +1370,20 @@ impl Zone {
         }
     }
 
-    /// Whether a legal choice names a card in this zone. Hand cards glow in
-    /// the hand itself.
+    /// Whether a legal choice names a card in this zone. Your own hand glows
+    /// in the hand strip itself; an opponent's borrowed hand glows here.
     fn has_legal(self, game: &Game, player: usize) -> bool {
         let p = &game.view.players[player];
-        let cards: &[FaceId] = match self {
-            Zone::Score => &p.score,
-            Zone::Forecast => &p.forecast,
-            Zone::Safe => return game.human_turn() && p.safe.iter().any(|c| c.legal),
-            _ => return false,
-        };
-        cards.iter().any(|&id| legal_card(game, id))
+        match self {
+            Zone::Score => p.score.iter().any(|&id| legal_card(game, id)),
+            Zone::Forecast => p.forecast.iter().any(|&id| legal_card(game, id)),
+            Zone::Hand if player != private_owner(game) => {
+                p.hand.iter().any(|&id| legal_card(game, id))
+            }
+            Zone::Museums => p.museums.iter().any(|&(_, id)| legal_card(game, id)),
+            Zone::Safe => game.human_turn() && p.safe.iter().any(|c| c.legal),
+            _ => false,
+        }
     }
 
     /// The window a click opens; the Safe opens on hover instead.
@@ -1511,7 +1518,7 @@ fn glow(r: Rect) {
             },
         );
     }
-    draw_rectangle_lines(r.x - 2., r.y - 2., r.w + 4., r.h + 4., 2., pal().glow);
+    draw_rectangle_lines(r.x - 2., r.y - 2., r.w + 4., r.h + 4., 4., pal().glow);
 }
 
 /// Back-only rendering cannot accidentally reveal a hidden card's face.
@@ -1809,10 +1816,12 @@ fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, le
     if legal {
         glow(r);
     }
-    if view.highlight == Some(id) {
-        draw_rectangle_lines(r.x - 5., r.y - 5., r.w + 10., r.h + 10., 3., pal().you);
-    }
     art.draw(id, r);
+    if legal && (view.highlight == Some(id) || view.card_options == Some(id) || hover) {
+        draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 10., pal().accent);
+    } else if legal {
+        draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 6., pal().you);
+    }
     if hover && (input.right_click || (input.touch && !legal && input.click)) {
         view.pinned = Some(PinnedCard::new(id, input.touch));
     }
@@ -2153,13 +2162,6 @@ fn player_box(game: &Game, player: usize, r: Rect, input: &Input, art: &Art, vie
     let cell_w = (r.w - 16.) / zones.len() as f32;
     for (i, &zone) in zones.iter().enumerate() {
         let cell = Rect::new(r.x + 8. + i as f32 * cell_w, r.y + 36., cell_w - 4., 54.);
-        let hover = cell.contains(input.mouse);
-        if hover {
-            boxed(cell, 4., pal().hover, pal().line);
-        }
-        if zone.has_legal(game, player) {
-            draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 2., pal().glow);
-        }
         art.glyph(
             zone.glyph(),
             cell.center().x - 9.,
@@ -2180,36 +2182,105 @@ fn player_box(game: &Game, player: usize, r: Rect, input: &Input, art: &Art, vie
                 title(&small, x + cw, baseline, 12., pal().muted);
             }
         }
-        if !hover {
-            continue;
-        }
-        if zone == Zone::Safe {
-            if input.touch {
-                if input.click {
-                    view.safe = Some((player, cell));
-                    view.safe_pinned = true;
-                }
-            } else {
+        zone_interaction(zone, game, player, cell, input, view);
+    }
+}
+
+fn zone_interaction(
+    zone: Zone,
+    game: &Game,
+    player: usize,
+    cell: Rect,
+    input: &Input,
+    view: &mut View,
+) {
+    let hover = cell.contains(input.mouse);
+    if hover {
+        draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 1., pal().line);
+    }
+    if zone.has_legal(game, player) {
+        draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 2., pal().glow);
+    }
+    if !hover {
+        return;
+    }
+    if zone == Zone::Safe {
+        if input.touch {
+            if input.click {
                 view.safe = Some((player, cell));
-                view.safe_pinned = false;
+                view.safe_pinned = true;
             }
-            continue;
+        } else {
+            view.safe = Some((player, cell));
+            view.safe_pinned = false;
         }
-        let popup = zone.popup(player);
+        return;
+    }
+    let popup = zone.popup(player);
+    view.tooltip = Some(format!(
+        "{}{}",
+        zone_tip(zone, game, player),
+        if popup.is_some() {
+            "\nClick to view"
+        } else {
+            ""
+        }
+    ));
+    if zone == Zone::Score {
+        view.tooltip_bonuses = game.view.players[player].bonuses.clone();
+    }
+    if input.click && popup.is_some() {
+        view.popup = popup;
+    }
+}
+
+fn deck_target(input: &Input, view: &mut View, set: Set, age: u8, n: usize, hit: Rect) {
+    if hit.contains(input.mouse) {
+        draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
         view.tooltip = Some(format!(
-            "{}{}",
-            zone_tip(zone, game, player),
-            if popup.is_some() {
-                "\nClick to view"
+            "{} {age} deck: {n} card{} left\nClick for card reference",
+            set.name(),
+            if n == 1 { "" } else { "s" },
+        ));
+        if input.click {
+            view.popup = Some(Popup::Deck(set, age));
+        }
+    }
+}
+
+fn achievement_chip(
+    game: &Game,
+    input: &Input,
+    view: &mut View,
+    claimable: Claimable,
+    tile: Rect,
+    pitch: f32,
+) {
+    let (age, set) = (claimable.age, claimable.set);
+    let option = claimable.option.filter(|_| game.human_turn());
+    let legal = option.is_some();
+    if legal {
+        glow(tile);
+    }
+    back_chip(set, age, tile, false);
+    if legal {
+        draw_rectangle_lines(tile.x, tile.y, tile.w, tile.h, 5., pal().you);
+    }
+    if Rect::new(tile.x, tile.y, pitch, tile.h).contains(input.mouse) {
+        view.tooltip = Some(format!(
+            "{} {age} achievement{}",
+            set.name(),
+            if legal {
+                " · click to achieve"
             } else {
-                ""
+                " available"
             }
         ));
-        if zone == Zone::Score {
-            view.tooltip_bonuses = game.view.players[player].bonuses.clone();
-        }
-        if input.click && popup.is_some() {
-            view.popup = popup;
+        if legal {
+            gfx::cursor(CursorIcon::PointingHand);
+            if input.click {
+                view.clicked_achievement = option;
+            }
         }
     }
 }
@@ -2310,18 +2381,7 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             targets.push((*set, n, Rect::new(nx - 2., ny - 9., cell, 10.)));
         }
         for (set, n, hit) in targets {
-            if hit.contains(input.mouse) {
-                draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
-                view.tooltip = Some(format!(
-                    "{} {age} deck: {n} card{} left\nClick to see every {} age-{age} card",
-                    set.name(),
-                    if n == 1 { "" } else { "s" },
-                    set.name(),
-                ));
-                if input.click {
-                    view.popup = Some(Popup::Deck(set, age as u8));
-                }
-            }
+            deck_target(input, view, set, age as u8, n, hit);
         }
     }
 
@@ -2376,27 +2436,14 @@ fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     };
     let mut x = x0;
     for claimable in available {
-        let (age, set) = (claimable.age, claimable.set);
-        let tile = Rect::new(x, y, 16., 21.);
-        let legal = game.human_turn() && claimable.legal;
-        if legal {
-            glow(tile);
-        }
-        back_chip(set, age, tile, false);
-        if Rect::new(tile.x, tile.y, pitch, tile.h).contains(input.mouse) {
-            view.tooltip = Some(format!(
-                "{} {age} achievement{}",
-                set.name(),
-                if legal {
-                    " · click to achieve"
-                } else {
-                    " available"
-                }
-            ));
-            if legal && input.click {
-                view.clicked_achievement = Some((age, set));
-            }
-        }
+        achievement_chip(
+            game,
+            input,
+            view,
+            *claimable,
+            Rect::new(x, y, 16., 21.),
+            pitch,
+        );
         x += pitch;
     }
     if available.is_empty() {
@@ -2669,9 +2716,14 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid
         return;
     }
     let first = view.hand_scroll * per_row;
+    let step = if visible > 1 && per_row > 1 {
+        (area.w - 16. - card.x) / (per_row - 1) as f32
+    } else {
+        card.x + HAND_GAP
+    };
     for (k, &id) in cards.iter().skip(first).take(visible * per_row).enumerate() {
         let r = Rect::new(
-            area.x + (k % per_row) as f32 * (card.x + HAND_GAP),
+            area.x + (k % per_row) as f32 * step,
             top + (k / per_row) as f32 * (card.y + HAND_GAP),
             card.x,
             card.y,
@@ -2692,11 +2744,14 @@ fn hand(game: &Game, input: &Input, art: &Art, view: &mut View, area: Rect, grid
             w / 2.,
             pal().accent,
         );
-        notes.push(format!(
-            "Rows {}–{} of {rows}",
-            view.hand_scroll + 1,
-            view.hand_scroll + visible
-        ));
+        // Keep card titles clear. Show row numbers while using the scrollbar.
+        if active {
+            notes.push(format!(
+                "Rows {}–{} of {rows}",
+                view.hand_scroll + 1,
+                view.hand_scroll + visible
+            ));
+        }
     }
     let mut x = area.right() - 14.;
     for note in notes.iter().rev() {
@@ -2728,6 +2783,14 @@ fn choice_option_rect(panel: Rect, row: usize, x: f32, width: f32) -> Rect {
     )
 }
 
+fn choice_page_rows(panel: Rect) -> usize {
+    if choice_option_rect(panel, 2, panel.x, panel.w).bottom() <= panel.bottom() {
+        3
+    } else {
+        2
+    }
+}
+
 /// Pagination owns the right end of the header, above every action row.
 fn choice_pager_rects(panel: Rect) -> [Rect; 2] {
     [
@@ -2739,6 +2802,58 @@ fn choice_pager_rects(panel: Rect) -> [Rect; 2] {
 /// "All options", left of the pager, while one card's options are shown.
 fn all_options_rect(panel: Rect) -> Rect {
     Rect::new(panel.right() - 290., panel.y + 3., 128., 30.)
+}
+
+const OPTION_KEYS: [KeyCode; 9] = [
+    KeyCode::Num1,
+    KeyCode::Num2,
+    KeyCode::Num3,
+    KeyCode::Num4,
+    KeyCode::Num5,
+    KeyCode::Num6,
+    KeyCode::Num7,
+    KeyCode::Num8,
+    KeyCode::Num9,
+];
+
+/// A card can have several actions, e.g. Dogma with or without Auspice.
+fn clicked_option(choice: &DecisionView, view: &mut View) -> Option<usize> {
+    let id = view.clicked_card.take()?;
+    let mut matching = choice
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| option.card == Some(id));
+    let (index, _) = matching.next()?;
+    if matching.next().is_none() {
+        return Some(index);
+    }
+    view.card_options = Some(id);
+    view.choices_page = 0;
+    None
+}
+
+fn play_option(game: &mut Game, view: &mut View, index: usize) {
+    game.choose_option(index);
+    view.choices_page = 0;
+    view.card_options = None;
+    view.popup = None;
+}
+
+fn outcome_headline(game: &Game, outcome: Outcome) -> (String, Color) {
+    match outcome {
+        Outcome::Draw => ("Draw".to_owned(), pal().ink),
+        Outcome::Winner(winner) if game.two_player => (
+            format!("Player {} wins!", winner + 1),
+            if winner == game.human {
+                pal().you
+            } else {
+                pal().rival
+            },
+        ),
+        Outcome::Winner(winner) if winner == game.human => ("You win!".to_owned(), pal().you),
+        Outcome::Winner(_) => ("The AI wins".to_owned(), pal().rival),
+    }
 }
 
 fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
@@ -2763,7 +2878,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         );
         wrapped(
             &error,
-            Rect::new(r.x + 16., band.bottom() + 12., r.w - 200., 120.),
+            Rect::new(r.x + 16., band.bottom() + 12., r.w - 200., r.h - 48.),
             16.,
             pal().error,
         );
@@ -2778,29 +2893,24 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         return;
     }
     if let Some((outcome, reason)) = game.view.over.clone() {
-        let (headline, color) = match outcome {
-            Outcome::Draw => ("Draw".to_owned(), pal().ink),
-            Outcome::Winner(winner) if game.two_player => (
-                format!("Player {} wins!", winner + 1),
-                if winner == game.human {
-                    pal().you
-                } else {
-                    pal().rival
-                },
-            ),
-            Outcome::Winner(winner) if winner == game.human => ("You win!".to_owned(), pal().you),
-            Outcome::Winner(_) => ("The AI wins".to_owned(), pal().rival),
-        };
+        let (headline, color) = outcome_headline(game, outcome);
         heading("Game over", r.x + 16., band.y + 23., 16., pal().ink);
-        heading(&headline, r.x + 16., band.bottom() + 52., 34., color);
-        label(&reason, r.x + 18., band.bottom() + 84., 17., pal().muted);
-        label(
-            "The game is saved. Open Setup (Esc) to start a new one; the table stays available to inspect.",
-            r.x + 18.,
-            band.bottom() + 111.,
-            15.,
+        heading(&headline, r.x + 16., band.bottom() + 34., 30., color);
+        wrapped(
+            &reason,
+            Rect::new(r.x + 18., band.bottom() + 38., r.w - 36., 42.),
+            16.,
             pal().muted,
         );
+        if r.h >= 158. {
+            label(
+                "Open Setup to start a new game.",
+                r.x + 18.,
+                band.bottom() + 111.,
+                15.,
+                pal().muted,
+            );
+        }
         return;
     }
     let Some(choice) = game.view.decision.clone() else {
@@ -2826,7 +2936,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         );
         if input.button(
             "Switch seats",
-            Rect::new(r.x + 16., band.bottom() + 54., 170., 38.),
+            Rect::new(r.x + 16., band.bottom() + 40., 170., 38.),
             true,
             Style::Primary,
         ) {
@@ -2856,7 +2966,11 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
             pal().ink,
         );
         label(
-            "Right-click any card to study it full size while you wait.",
+            if input.touch {
+                "Long-press a card to study it while you wait."
+            } else {
+                "Right-click any card to study it full size while you wait."
+            },
             r.x + 16.,
             band.bottom() + 62.,
             15.,
@@ -2865,7 +2979,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         return;
     }
     // Prompt: effect card chip, then the question.
-    let prompt = choice.prompt.clone();
+    let prompt = &choice.prompt;
     let pill = Rect::new(band.x + 10., band.y + 5., 96., 21.);
     rrect(pill, 10., pal().primary.fill);
     centered_title(
@@ -2876,100 +2990,93 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         pal().primary.ink,
     );
     let [previous_page, next_page] = choice_pager_rects(r);
-    // A clicked card with one option takes it; with several (a Dogma with
-    // or without Auspice) the bar narrows to them.
-    let mut picked = None;
-    if let Some(id) = view.clicked_card.take() {
-        let matching: Vec<usize> = (0..choice.options.len())
-            .filter(|&i| choice.options[i].card == Some(id))
-            .collect();
-        match matching[..] {
-            [only] => picked = Some(only),
-            [] => {}
-            _ => {
-                view.card_options = Some(id);
-                view.choices_page = 0;
-            }
-        }
-    }
+    let mut picked = clicked_option(&choice, view);
     let narrowed = view
         .card_options
         .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
-    let all_options = all_options_rect(r);
-    let prompt_x = pill.right() + 12.;
-    let prompt_right = if narrowed.is_some() {
-        all_options.x
-    } else {
-        previous_page.x
-    };
-    if let Some(row) = flow(
-        pieces(&prompt, game.human, game.two_player),
-        prompt_right - prompt_x - 12.,
-        15.,
-    )
-    .into_iter()
-    .next()
-    {
-        for (x, piece) in &row {
-            draw_piece(
-                piece,
-                vec2(prompt_x + x, band.y + 8.),
-                15.,
-                true,
-                input,
-                art,
-                view,
-            );
-        }
-    }
-    // Option buttons flow left to right, three rows per page.
+    // A shorter choice panel leaves more height for a two-row hand.
+    let page_rows = choice_page_rows(r);
     let size = 14.;
-    let max_w = r.w - 32.;
+    const MARGIN: f32 = 12.;
+    const GAP: f32 = 7.;
+    const BADGE_SPACE: f32 = 28.;
+    let max_w = r.w - 2. * MARGIN;
     let mut rows: Vec<Vec<(usize, f32, Vec<Piece>)>> = vec![Vec::new()];
     let mut x = 0.;
-    for (i, option) in choice
-        .options
-        .iter()
-        .enumerate()
-        .filter(|(_, o)| narrowed.is_none_or(|id| o.card == Some(id)))
-    {
+    let hand = &game.view.players[private_owner(game)].hand;
+    for i in choice.display_order(hand) {
+        let option = &choice.options[i];
+        if narrowed.is_some_and(|id| option.card != Some(id)) {
+            continue;
+        }
         let items = pieces(&option.segs, game.human, game.two_player);
-        let w = (items.iter().map(|p| piece_width(p, size)).sum::<f32>() + 48.).min(max_w);
+        let w =
+            (items.iter().map(|p| piece_width(p, size)).sum::<f32>() + BADGE_SPACE + 6.).min(max_w);
         if x + w > max_w && x > 0. {
             rows.push(Vec::new());
             x = 0.;
         }
         rows.last_mut().unwrap().push((i, w, items));
-        x += w + 10.;
+        x += w + GAP;
     }
-    let pages = rows.len().div_ceil(3).max(1);
+    let pages = rows.len().div_ceil(page_rows).max(1);
+    let mut all_options = all_options_rect(r);
+    let prompt_x = pill.right() + 12.;
+    let mut prompt_right = if pages > 1 {
+        previous_page.x
+    } else {
+        band.right()
+    };
+    if narrowed.is_some() {
+        all_options.x = prompt_right - all_options.w - 6.;
+        prompt_right = all_options.x;
+    }
+    let prompt_w = prompt_right - prompt_x - 12.;
+    let font = 15.;
+    let items = pieces(prompt, game.human, game.two_player);
+    if items.iter().map(|p| piece_width(p, font)).sum::<f32>() <= prompt_w {
+        let mut x = prompt_x;
+        for piece in items {
+            draw_piece(&piece, vec2(x, band.y + 6.), font, true, input, art, view);
+            x += piece_width(&piece, font);
+        }
+    } else {
+        let text = plain(prompt, game.human, game.two_player);
+        label(
+            &shorten(&text, prompt_w, font),
+            prompt_x,
+            band.y + 22.,
+            font,
+            pal().ink,
+        );
+        if Rect::new(prompt_x, band.y, prompt_w, band.h).contains(input.mouse) {
+            view.tooltip = Some(text);
+        }
+    }
     view.choices_page = view.choices_page.min(pages - 1);
-    const KEYS: [KeyCode; 9] = [
-        KeyCode::Num1,
-        KeyCode::Num2,
-        KeyCode::Num3,
-        KeyCode::Num4,
-        KeyCode::Num5,
-        KeyCode::Num6,
-        KeyCode::Num7,
-        KeyCode::Num8,
-        KeyCode::Num9,
-    ];
     let mut shown = 0;
-    for (row_i, row) in rows.iter().skip(view.choices_page * 3).take(3).enumerate() {
-        let mut x = r.x + 16.;
+    for (row_i, row) in rows
+        .iter()
+        .skip(view.choices_page * page_rows)
+        .take(page_rows)
+        .enumerate()
+    {
+        let mut x = r.x + MARGIN;
         for (i, w, items) in row {
             let b = choice_option_rect(r, row_i, x, *w);
             let hover = b.contains(input.mouse);
+            let badge = vec2(b.x + 14., b.center().y);
             boxed(
                 b,
                 5.,
                 if hover { pal().hover } else { pal().strip },
-                if hover { pal().glow } else { pal().line },
+                if hover { pal().you } else { pal().line },
             );
-            let badge = vec2(b.x + 16., b.center().y);
+            if hover {
+                draw_rectangle_lines(b.x, b.y, b.w, b.h, 6., pal().you);
+            }
             draw_circle(badge.x, badge.y, 10., pal().primary.fill);
-            if shown < KEYS.len() {
+            if shown < OPTION_KEYS.len() {
                 centered_title(
                     &(shown + 1).to_string(),
                     badge.x,
@@ -2978,10 +3085,10 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
                     pal().primary.ink,
                 );
             }
-            let mut px = b.x + 32.;
+            let mut px = b.x + BADGE_SPACE;
             for p in items {
                 let pw = piece_width(p, size);
-                if px + pw > b.right() - 8. {
+                if px + pw > b.right() - 5. {
                     break;
                 }
                 // A tap picks the option; only a long-press opens a named card.
@@ -2998,11 +3105,11 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
                     picked = Some(*i);
                 }
             }
-            if input.keys && shown < KEYS.len() && gfx::key_pressed(KEYS[shown]) {
+            if input.keys && shown < OPTION_KEYS.len() && gfx::key_pressed(OPTION_KEYS[shown]) {
                 picked = Some(*i);
             }
             shown += 1;
-            x += w + 10.;
+            x += w + GAP;
         }
     }
     if pages > 1 {
@@ -3031,10 +3138,7 @@ fn choices(game: &mut Game, input: &Input, art: &Art, view: &mut View, r: Rect) 
         view.choices_page = 0;
     }
     if let Some(index) = picked {
-        game.choose_option(index);
-        view.choices_page = 0;
-        view.card_options = None;
-        view.popup = None;
+        play_option(game, view, index);
     }
 }
 
@@ -3314,6 +3418,16 @@ enum Tile {
     Decree(String, CardColor),
 }
 
+fn position_captions(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| match i {
+            0 => "Top".into(),
+            _ if i + 1 == n => format!("{n} · bottom"),
+            _ => (i + 1).to_string(),
+        })
+        .collect()
+}
+
 fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
     let area = layout.popup;
     let Some(popup) = view.popup else {
@@ -3339,9 +3453,9 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                     .collect(),
                 Vec::new(),
                 format!(
-                    "All {} {} age-{age} cards · reference",
-                    cards.len(),
-                    set.name()
+                    "{} {age} · all {} cards · reference",
+                    set.name(),
+                    cards.len()
                 ),
             )
         }
@@ -3354,13 +3468,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
             };
             (
                 st.cards.iter().rev().map(|&id| Tile::Face(id)).collect(),
-                (0..n)
-                    .map(|i| match i {
-                        0 => "Top".to_string(),
-                        _ if i + 1 == n => format!("{} · bottom", i + 1),
-                        _ => (i + 1).to_string(),
-                    })
-                    .collect(),
+                position_captions(n),
                 format!("{owner} {} stack · {splay}", color.name().to_lowercase()),
             )
         }
@@ -3444,7 +3552,11 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                 Pile::Forecast => p.forecast_visible,
             };
             let title = match pile {
-                Pile::Hand => format!("{owner} hand · {} cards", cards.len()),
+                Pile::Hand => format!(
+                    "{owner} hand · {} card{}",
+                    cards.len(),
+                    if cards.len() == 1 { "" } else { "s" }
+                ),
                 Pile::Forecast => {
                     format!("{owner} forecast · {}/{}", cards.len(), p.forecast_limit)
                 }
@@ -3495,7 +3607,9 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         );
     let rows = n.div_ceil(per_row);
     let ch = cw * CARD_H / CARD_W;
-    let pw = (per_row as f32 * (cw + 14.) + 34.).max(measure(&title, 17., true) + 90.);
+    let pw = (per_row as f32 * (cw + 14.) + 34.)
+        .max(measure_face(&title, 16., Face::Title) + 76.)
+        .min(area.w);
     let ph = 60. + rows as f32 * (ch + caption_h) + 10.;
     // Centred over the table, then wherever its title bar was dragged; the
     // title bar always stays on the table so it can be dragged back.
@@ -3520,7 +3634,15 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         1.,
         pal().line,
     );
-    draw_face(&title, r.x + 16., r.y + 28., 16., pal().accent, Face::Title);
+    let font = 16f32.min(16. * (r.w - 68.) / measure_face(&title, 16., Face::Title).max(1.));
+    draw_face(
+        &title,
+        r.x + 16.,
+        r.y + 28.,
+        font,
+        pal().accent,
+        Face::Title,
+    );
     let close = Rect::new(r.right() - 38., r.y + 8., 28., 28.);
     let close_hover = close.contains(input.mouse);
     // Selectable text beneath stays out of reach; the title bar drags.
@@ -3551,26 +3673,32 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     for (i, tile) in tiles.iter().enumerate() {
         let (col, row) = (i % per_row, i / per_row);
         let cr = Rect::new(
-            r.x + 24. + col as f32 * (cw + 14.),
+            r.center().x - per_row as f32 * (cw + 14.) / 2. + 7. + col as f32 * (cw + 14.),
             r.y + 58. + row as f32 * (ch + caption_h),
             cw,
             ch,
         );
         match *tile {
             Tile::Face(id) => {
-                table_card(input, art, view, id, cr, legal_card(game, id));
+                // The reference includes cards that might currently be
+                // playable elsewhere. Tapping here is for inspection.
+                let legal = !matches!(popup, Popup::Deck(..)) && legal_card(game, id);
+                table_card(input, art, view, id, cr, legal);
             }
             Tile::Back(set, age) => card_back(art, set, age, cr, false),
             Tile::Token(glyph, ref text, ref tip) => {
                 boxed(cr, 7., pal().strip, pal().accent);
+                let size = 26f32.min(cr.h * 0.32);
                 art.glyph(
                     glyph,
-                    cr.center().x - 13.,
-                    cr.y + cr.h * 0.22,
-                    26.,
+                    cr.center().x - size / 2.,
+                    cr.y + cr.h * 0.18,
+                    size,
                     pal().accent,
                 );
-                centered_title(text, cr.center().x, cr.y + cr.h * 0.68, 16., pal().ink);
+                let font =
+                    16f32.min(16. * (cw - 6.) / measure_face(text, 16., Face::Title).max(1.));
+                centered_title(text, cr.center().x, cr.y + cr.h * 0.74, font, pal().ink);
                 if let Some(tip) = tip
                     && cr.contains(input.mouse)
                 {
@@ -3580,7 +3708,15 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
             Tile::Decree(ref text, color) => {
                 let [_, band, _, tint] = pal().card(color);
                 boxed(cr, 7., tint, band);
-                centered_title(text, cr.center().x, cr.center().y + 6., 16., pal().card_ink);
+                let font =
+                    16f32.min(16. * (cw - 6.) / measure_face(text, 16., Face::Title).max(1.));
+                centered_title(
+                    text,
+                    cr.center().x,
+                    cr.center().y + 6.,
+                    font,
+                    pal().card_ink,
+                );
                 if cr.contains(input.mouse) {
                     let name = text.strip_suffix(" Decree").unwrap_or(text);
                     view.tooltip = Some(format!("{text}, issued\n{}", decree_text(name)));
@@ -3952,8 +4088,9 @@ fn draw_table(
     hand(game, input, art, view, layout.hand, grid);
     view.highlight = None;
     choices(game, live, art, view, layout.choices);
+    let undo = top_bar(game, live, menu, layout.size.x);
     side(game, if expanded { real } else { input }, art, view, layout);
-    if top_bar(game, live, menu, layout.size.x) {
+    if undo {
         let log = view.log.take();
         *view = View {
             log,
@@ -3966,9 +4103,11 @@ fn draw_table(
     } else if !expanded {
         safe_popup(game, real, art, view, safe_was_pinned, layout.size.x);
     }
-    if let Some((age, set)) = view.clicked_achievement.take() {
-        game.achieve_standard(age, set);
-        view.choices_page = 0;
+    if let Some(index) = view.clicked_achievement.take()
+        && game.steps() == steps_before
+        && !undo
+    {
+        play_option(game, view, index);
     }
     // On touch, tapping or long-pressing an info-only item (special achievement,
     // Decree, stack splay summary, score bonuses, hidden back) pins its tooltip.
@@ -5361,17 +5500,20 @@ mod tests {
 
     #[test]
     fn pagination_clicks_never_hit_even_full_width_choice_rows() {
-        let panel = Layout::new(vec2(W, H)).choices;
-        let all_options = all_options_rect(panel);
-        let pagers = choice_pager_rects(panel);
-        assert!(!pagers.iter().any(|pager| pager.overlaps(&all_options)));
-        for pager in pagers.into_iter().chain([all_options]) {
-            assert!(panel.contains(pager.center()));
-            for row in 0..3 {
-                let option = choice_option_rect(panel, row, panel.x + 16., panel.w - 32.);
-                assert!(option.bottom() < panel.bottom());
-                assert!(!option.overlaps(&pager));
-                assert!(!option.contains(pager.center()));
+        for (window, rows) in [(vec2(W, H), 3), (vec2(1366., 768.), 3)] {
+            let panel = Layout::new(window).choices;
+            assert_eq!(choice_page_rows(panel), rows);
+            let all_options = all_options_rect(panel);
+            let pagers = choice_pager_rects(panel);
+            assert!(!pagers.iter().any(|pager| pager.overlaps(&all_options)));
+            for pager in pagers.into_iter().chain([all_options]) {
+                assert!(panel.contains(pager.center()));
+                for row in 0..rows {
+                    let option = choice_option_rect(panel, row, panel.x + 16., panel.w - 32.);
+                    assert!(option.bottom() < panel.bottom());
+                    assert!(!option.overlaps(&pager));
+                    assert!(!option.contains(pager.center()));
+                }
             }
         }
     }

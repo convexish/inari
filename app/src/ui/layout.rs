@@ -123,11 +123,12 @@ impl Layout {
         let available = self.hand.w - 16. + HAND_GAP; // scrollbar
         let columns = (available / (166. + HAND_GAP)).floor().max(1.) as usize;
         let portrait = self.size.y > self.size.x && count > 3;
-        let mut rows = if count > columns && self.hand.h >= 228. {
-            2
-        } else {
-            1
-        };
+        let mut rows = if count > columns { 2 } else { 1 };
+        if rows == 2 && self.hand.h < 200. && !portrait {
+            self.choices.y += 38.;
+            self.choices.h -= 38.;
+            self.hand.h += 38.;
+        }
         let width = |rows: usize, per_row: usize, height: f32| {
             let row_h = (height + HAND_GAP) / rows as f32 - HAND_GAP;
             (available / per_row as f32 - HAND_GAP).min(row_h.min(self.board_h) * CARD_W / CARD_H)
@@ -159,7 +160,7 @@ impl Layout {
             self.log.h -= extra;
         }
         // When scrolling, count only complete columns of the chosen size.
-        let columns = (available / (w + HAND_GAP) + 0.001).floor() as usize;
+        let columns = ((available + 0.005) / (w + HAND_GAP)).floor() as usize;
         HandGrid {
             rows,
             columns,
@@ -301,14 +302,15 @@ mod tests {
                     assert!(fitted.hand.bottom() < fitted.choices.y);
                     assert!(fitted.popup.bottom() < fitted.choices.y);
                     assert!(fitted.log.bottom() <= l.size.y);
-                    if aspect >= 1. || count <= 3 {
+                    if count <= 3 {
                         assert_eq!(fitted.hand, l.hand);
                         assert_eq!(fitted.log, l.log);
-                    } else {
+                    } else if aspect < 1. {
                         assert!(fitted.comparison.bottom() < fitted.tabs.y);
                         assert!(fitted.choices.bottom() < fitted.tabs.y);
                     }
                     assert!(rows > 0 && columns > 0);
+                    assert!(rows >= 2 || count <= columns);
                     let w = columns as f32 * (card.x + HAND_GAP) - HAND_GAP;
                     let h = rows as f32 * (card.y + HAND_GAP) - HAND_GAP;
                     assert!(w <= l.hand.w - 16. + 0.01);

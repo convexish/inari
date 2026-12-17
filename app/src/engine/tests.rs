@@ -307,10 +307,20 @@ fn seeded_snapshots_match_native_piles_options_counts_and_clock() {
                                     expected
                                 );
                                 for a in &v.supply.achievements {
-                                    let legal = m.to_move() == Some(player(viewer))
-                                        && achieve_step(&m, a.age, a.set).is_some();
-                                    assert_eq!(a.legal, legal);
-                                    legal_achievements += usize::from(legal);
+                                    if let Some(i) = a.option {
+                                        assert_eq!(m.to_move(), Some(player(viewer)));
+                                        let Step::Action(Action::Achieve { card }) =
+                                            option_steps(&m)[i]
+                                        else {
+                                            panic!("supply tile must claim an achievement")
+                                        };
+                                        assert!(
+                                            pos.cards(Zone::AvailableAchievements).contains(&card)
+                                        );
+                                        let deck = pos.card(card).origin_deck();
+                                        assert_eq!((a.age, a.set), (deck.age, Set::from(deck.set)));
+                                        legal_achievements += 1;
+                                    }
                                 }
                                 if matches!(m.prompt(), Prompt::Over(_)) {
                                     assert!(v.over.is_some());
@@ -1209,6 +1219,13 @@ fn forecast_promotion_names_owner_choices_and_hides_them_from_other_seat() {
     };
     let own = effect_decision(&game, &menu, 0, &BTreeSet::new());
     assert_eq!(own.options.len(), 2);
+    assert!(plain(&own.prompt, 0, false).ends_with("Choose a card to promote"));
+    for option in &own.options {
+        assert_eq!(
+            option.segs,
+            [strong("Promote "), Seg::Card(option.card.unwrap())]
+        );
+    }
     assert_eq!(
         own.options
             .iter()
@@ -1423,19 +1440,19 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
                 verb: Verb::Return,
                 target: target.clone(),
             },
-            "Return Masonry [1] from your hand",
+            "Return Masonry [1]",
         ),
         (
             Alternative::Select {
                 target: target.clone(),
             },
-            "Select Masonry [1] from your hand",
+            "Select Masonry [1]",
         ),
         (
             Alternative::Reveal {
                 target: target.clone(),
             },
-            "Reveal Masonry [1] from your hand",
+            "Reveal Masonry [1]",
         ),
         (
             Alternative::Select {
@@ -1463,7 +1480,7 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
                 value: 3,
                 set: n::CardSet::Figures,
             },
-            "Draw Figures (starting at value 3)",
+            "Draw Figures 3",
         ),
         (
             Alternative::Splay {
@@ -1500,7 +1517,7 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
                 verb: Verb::Foreshadow,
                 target: target.clone(),
             },
-            "Foreshadow Masonry [1] from your hand",
+            "Foreshadow Masonry [1]",
         ),
         (
             Alternative::BlindMove {
@@ -1522,7 +1539,7 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
                 first: target.clone(),
                 second: hidden,
             },
-            "Select Masonry [1] from your hand and [Figures 4] from your opponent's score pile · #3",
+            "Select Masonry [1] and [Figures 4] from your opponent's score pile · #3",
         ),
         (
             Alternative::Exchange {
@@ -1571,7 +1588,7 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
         );
     }
     for (action, expected) in [
-        (Action::Draw, "Draw (starting at value 1)"),
+        (Action::Draw, "Draw 1"),
         (Action::Meld { card: CardId(0) }, "Meld Masonry [1]"),
         (Action::Achieve { card: CardId(3) }, "Achieve [Base 1]"),
         (
@@ -2361,4 +2378,75 @@ fn held_specials_decrees_and_virtual_achievements_use_native_counts() {
     assert_eq!(p.achievement_count, 3);
     assert_eq!(p.achievements, [Held::Special(n::Special::Monument)]);
     assert_eq!(p.decrees, [("War".to_owned(), n::Color::Red)]);
+}
+
+#[test]
+fn photography_echo_forecast_meld_is_not_labeled_as_promotion() {
+    let cards = vec![
+        n::Card::from_code("E072").unwrap(), // Photography (echo: meld from forecast)
+        n::Card::from_code("E001").unwrap(),
+        n::Card::from_code("E002").unwrap(),
+    ];
+    let mut game = Game::new(
+        n::Position::new(
+            cards,
+            &[
+                (CardId(0), Zone::Board(Player::One, n::Color::Blue)),
+                (CardId(1), Zone::Forecast(Player::One)),
+                (CardId(2), Zone::Forecast(Player::One)),
+            ],
+            Player::One,
+        )
+        .unwrap(),
+        n::Expansions::ECHOES,
+    )
+    .unwrap();
+    game.take_action(
+        Action::Dogma {
+            card: CardId(0),
+            auspice: false,
+        },
+        n::ActionKind::Regular,
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    let n::Status::Decision(menu) = game.advance(4096, &mut events).unwrap() else {
+        panic!("expected Photography echo forecast meld decision");
+    };
+    let own = effect_decision(&game, &menu, 0, &BTreeSet::new());
+    assert!(plain(&own.prompt, 0, false).ends_with("echo effect: Choose a card to meld"));
+    for option in &own.options {
+        assert!(plain(&option.segs, 0, false).starts_with("Meld "));
+    }
+}
+
+#[test]
+fn meld_buttons_follow_the_hand_and_keep_native_action_indices() {
+    let mut m = dealt(n::Expansions::BASE, 7);
+    let mut reordered = false;
+    for _ in 0..12 {
+        let Prompt::Turn { player, .. } = m.prompt() else {
+            panic!("expected a turn")
+        };
+        let viewer = index(*player);
+        let table = view(&m, viewer, false, false);
+        let hand = &table.players[viewer].hand;
+        let decision = table.decision.unwrap();
+        let steps = option_steps(&m);
+        let order = decision.display_order(hand);
+        let mut melds = Vec::new();
+        for (position, &i) in order.iter().enumerate() {
+            if let Step::Action(Action::Meld { card }) = steps[i] {
+                let face = face_of(m.game(), card);
+                assert_eq!(decision.options[i].card, Some(face));
+                melds.push(face);
+                reordered |= i != position;
+            } else {
+                assert_eq!(i, position);
+            }
+        }
+        assert_eq!(&melds, hand);
+        m.apply(Step::Action(Action::Draw)).unwrap();
+    }
+    assert!(reordered);
 }

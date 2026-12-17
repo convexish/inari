@@ -68,21 +68,6 @@ pub fn policy_step(m: &Match, net: &Net, temperature: f64, seed: u64) -> Option<
     option_steps(m).get(index).copied()
 }
 
-/// The Achieve action for a supply click on an available achievement with
-/// this public back, if it is legal now.
-pub fn achieve_step(m: &Match, age: u8, set: Set) -> Option<Step> {
-    let Prompt::Turn { actions, .. } = m.prompt() else {
-        return None;
-    };
-    actions.iter().find_map(|&action| match action {
-        Action::Achieve { card } => {
-            let f = face(face_of(m.game(), card));
-            (f.age == age && f.set == set).then_some(Step::Action(action))
-        }
-        _ => None,
-    })
-}
-
 /// The Achieve action for a Safe click on `seat`'s secret at `position`, if
 /// claiming it is legal now.
 pub fn secret_step(m: &Match, seat: usize, position: usize) -> Option<Step> {
@@ -424,8 +409,12 @@ fn supply(m: &Match, viewer: usize) -> SupplyView {
             Claimable {
                 set: f.set,
                 age: f.age,
-                legal: m.to_move() == Some(player(viewer))
-                    && achieve_step(m, f.age, f.set).is_some(),
+                option: match m.prompt() {
+                    Prompt::Turn { player: p, actions } if index(*p) == viewer => actions
+                        .iter()
+                        .position(|&action| action == Action::Achieve { card: c }),
+                    _ => None,
+                },
             }
         })
         .collect();
@@ -672,9 +661,11 @@ impl<'a> Options<'a> {
         match *target {
             TargetDescriptor::Known { card, source } => {
                 let mut option = self.card(prefix, card, false);
-                option
-                    .segs
-                    .push(text(format!(" from {}", place(source, None, self.viewer))));
+                if !matches!(source, Zone::Hand(p) if index(p) == self.viewer) {
+                    option
+                        .segs
+                        .push(text(format!(" from {}", place(source, None, self.viewer))));
+                }
                 option
             }
             TargetDescriptor::Hidden { source, slot, back } => OptionView {
@@ -695,7 +686,7 @@ impl<'a> Options<'a> {
     fn action(&self, action: Action, p: Player) -> OptionView {
         match action {
             Action::Draw => label(format!(
-                "Draw (starting at value {})",
+                "Draw {}",
                 self.game
                     .position()
                     .highest_top_value(p)
@@ -711,6 +702,20 @@ impl<'a> Options<'a> {
                 option
             }
             Action::Decree => label("Issue a Decree"),
+        }
+    }
+
+    fn promotion_card(&self, a: &Alternative) -> Option<CardId> {
+        match a {
+            Alternative::Move {
+                verb: Verb::Meld,
+                target:
+                    TargetDescriptor::Known {
+                        card,
+                        source: Zone::Forecast(owner),
+                    },
+            } if index(*owner) == self.viewer => Some(*card),
+            _ => None,
         }
     }
 
@@ -745,10 +750,9 @@ impl<'a> Options<'a> {
                     card: None,
                 }
             }
-            Alternative::Draw { value, set: s } => label(format!(
-                "Draw {} (starting at value {value})",
-                Set::from(*s).name()
-            )),
+            Alternative::Draw { value, set: s } => {
+                label(format!("Draw {} {value}", Set::from(*s).name()))
+            }
             Alternative::Splay {
                 player,
                 color,
@@ -953,7 +957,16 @@ fn effect_decision(
         }
         prompt.push(text(": "));
     }
-    prompt.push(strong(decision_prompt(&d.options)));
+    let promotion = d.effect(player(viewer)).is_none()
+        && !d.options.is_empty()
+        && d.options
+            .iter()
+            .all(|a| options.promotion_card(a).is_some());
+    if promotion {
+        prompt.push(strong("Choose a card to promote"));
+    } else {
+        prompt.push(strong(decision_prompt(&d.options)));
+    }
     DecisionView {
         player: index(d.player),
         prompt,
@@ -962,8 +975,16 @@ fn effect_decision(
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                d.option_label(i, player(viewer))
-                    .map_or_else(|| options.alternative(a), label)
+                d.option_label(i, player(viewer)).map_or_else(
+                    || {
+                        if promotion && let Some(card) = options.promotion_card(a) {
+                            options.card("Promote ", card, false)
+                        } else {
+                            options.alternative(a)
+                        }
+                    },
+                    label,
+                )
             })
             .collect(),
     }

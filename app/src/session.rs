@@ -15,7 +15,6 @@ use inno_engine::{Expansions, Match, Net, Record, Rng, SearchConfig, SearchTree,
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::engine;
-use super::faces::Set;
 use super::strength;
 use super::table::TableView;
 use super::theme::Theme;
@@ -874,14 +873,6 @@ impl Game {
                     "Autosave failed: {err}. Fix the path and click Retry."
                 ));
             }
-        }
-    }
-    /// A supply click claims an available achievement with this public back.
-    pub fn achieve_standard(&mut self, age: u8, set: Set) {
-        if self.human_turn()
-            && let Some(step) = engine::achieve_step(&self.play.m, age, set)
-        {
-            self.apply(step);
         }
     }
     /// A Safe click claims `player`'s secret at `position`.
