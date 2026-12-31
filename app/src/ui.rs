@@ -28,8 +28,8 @@ use super::session::{Game, Hint, Options, Settings, fresh_seed, parse_optional_s
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
-    Claimable, DecisionView, DeckRow, Entry, Held, Outcome, Pile, Seg, StackView, TrackedCard,
-    TrackedPile, decree_text, name, plain, title_case,
+    Claimable, DecisionView, DeckKnowledge, DeckRow, Entry, Held, Outcome, Pile, Seg, StackView,
+    TrackedCard, TrackedPile, decree_text, name, plain, title_case,
 };
 use super::theme::{Control, Palette, Theme, rgba};
 
@@ -803,7 +803,7 @@ struct View {
     /// A tapped tooltip or clicked splay arrow stays open until dismissed.
     pinned_tooltip: Option<(String, TooltipIcons, Vec2)>,
     popup: Option<Popup>,
-    deck_reference: bool,
+    deck_tab: DeckTab,
     deck_set: usize,
     focus_hint: bool,
     /// How far the popup's title bar has been dragged from the centre.
@@ -852,8 +852,23 @@ enum Popup {
     /// cards when enabled, else backs.
     Junk,
     Specials,
-    /// Reference catalogue, or the remaining cards in draw order.
+    /// Reference catalogue, or the remaining cards in draw order and unlocated
+    /// cards with this back.
     Deck(Set, u8),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum DeckTab {
+    #[default]
+    Tracking,
+    Reference,
+}
+
+impl DeckTab {
+    const TABS: [(Self, &'static str); 2] = [
+        (Self::Tracking, "Tracking"),
+        (Self::Reference, "Card reference"),
+    ];
 }
 
 fn legal_card(game: &Game, id: FaceId) -> bool {
@@ -1558,13 +1573,11 @@ fn card_back(art: &Art, set: Set, age: u8, r: Rect, legal: bool) {
         Some(g) => art.glyph(g, ex, ey, emblem, ink),
         None => brand(ex, ey, emblem),
     }
-    title(
-        set.name(),
-        ex + emblem + 6. * s,
-        ey + emblem * 0.68,
-        12. * s,
-        ink,
-    );
+    let name_x = ex + emblem + 6. * s;
+    let avail = (r.right() - name_x - 5. * s).max(1.);
+    let base = 12. * s;
+    let name_size = base.min(base * avail / measure_face(set.name(), base, Face::Title).max(1.));
+    title(set.name(), name_x, ey + emblem * 0.68, name_size, ink);
     centered_title(&age.to_string(), r.center().x, r.y + 70. * s, 22. * s, ink);
 }
 
@@ -3840,6 +3853,137 @@ fn position_captions(n: usize) -> Vec<String> {
         .collect()
 }
 
+/// A grid's size includes the space after each row for captions or padding.
+struct PopupGrid {
+    cols: usize,
+    rows: usize,
+    card: Vec2,
+    gap_y: f32,
+}
+
+impl PopupGrid {
+    fn cards(n: usize, room: Vec2, gap_y: f32, max_width: f32) -> Self {
+        // Maximize the card width, preferring more columns on ties.
+        let (cols, w) = (1..=n).fold((1, 0.), |best, cols| {
+            let rows = n.div_ceil(cols) as f32;
+            let w = max_width
+                .min((room.y / rows - gap_y) * CARD_W / CARD_H)
+                .min(room.x / cols as f32 - 14.);
+            if w >= best.1 { (cols, w) } else { best }
+        });
+        Self {
+            cols,
+            rows: n.div_ceil(cols),
+            card: vec2(w, w * CARD_H / CARD_W),
+            gap_y,
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.cols as f32 * (self.card.x + 14.)
+    }
+
+    fn height(&self) -> f32 {
+        self.rows as f32 * (self.card.y + self.gap_y)
+    }
+
+    fn tile(&self, x: f32, y: f32, i: usize) -> Rect {
+        Rect::new(
+            x + 7. + (i % self.cols) as f32 * (self.card.x + 14.),
+            y + (i / self.cols) as f32 * (self.card.y + self.gap_y),
+            self.card.x,
+            self.card.y,
+        )
+    }
+}
+
+struct TrackingPanel {
+    cards: DeckKnowledge,
+    deck: PopupGrid,
+    unknown: PopupGrid,
+}
+
+impl TrackingPanel {
+    const HEADER: f32 = 32.;
+
+    fn new(cards: DeckKnowledge, room: Vec2) -> Self {
+        let h = room.y - 2. * Self::HEADER;
+        // Prefer a single row above the unknown cards when each position
+        // has space for a readable thumbnail. Otherwise let the deck wrap.
+        let n = cards.order.len();
+        let deck = if cards.unknown.is_empty() {
+            PopupGrid::cards(n, vec2(room.x, h), 30., 250.)
+        } else if n > 0 && room.x >= n as f32 * 120. {
+            let width = (room.x / n as f32 - 14.).min(164.);
+            PopupGrid::cards(n, vec2(room.x, h / 2.), 30., width)
+        } else {
+            PopupGrid::cards(n, vec2(room.x, h / 2.), 30., 164.)
+        };
+        let unknown = PopupGrid::cards(
+            cards.unknown.len(),
+            vec2(room.x, h - deck.height()),
+            12.,
+            250.,
+        );
+        Self {
+            cards,
+            deck,
+            unknown,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.deck.height() + self.unknown.height() + 2. * Self::HEADER
+    }
+
+    fn draw(&self, input: &Input, art: &Art, view: &mut View, body: Rect) {
+        let x = body.x;
+        let y = body.center().y - self.height() / 2.;
+        let n = self.cards.order.len();
+        heading(&format!("Deck · {n}"), x + 7., y + 20., 18., pal().ink);
+        for (i, card) in self.cards.order.iter().enumerate() {
+            let r = self.deck.tile(x, y + Self::HEADER, i);
+            if let Some(id) = card.known {
+                table_card(input, art, view, id, r, false);
+            } else {
+                card_back(art, card.set, card.age, r, false);
+            }
+            let position = match i {
+                0 => "Top".into(),
+                _ if i + 1 == n => "Bottom".into(),
+                _ => (i + 1).to_string(),
+            };
+            centered(
+                &position,
+                r.center().x,
+                r.bottom() + 19.,
+                15.,
+                pal().muted,
+                false,
+            );
+        }
+        let y = y + Self::HEADER + self.deck.height();
+        let unknown = &self.cards.unknown;
+        heading(
+            &format!("Unknown · {}", unknown.len()),
+            x + 7.,
+            y + 20.,
+            18.,
+            pal().ink,
+        );
+        for (i, &id) in unknown.iter().enumerate() {
+            table_card(
+                input,
+                art,
+                view,
+                id,
+                self.unknown.tile(x, y + Self::HEADER, i),
+                false,
+            );
+        }
+    }
+}
+
 fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
     let area = layout.popup;
     let Some(popup) = view.popup else {
@@ -3850,34 +3994,33 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     } else {
         "Opponent's"
     };
+    let mut tracking = None;
     let (tiles, captions, title): (Vec<Tile>, Vec<String>, String) = match popup {
-        Popup::Deck(set, age) if game.tracking && !view.deck_reference => {
-            let cards = game.tracked_cards(TrackedPile::Deck(set, age));
-            let n = cards.len();
-            (
-                cards.into_iter().map(tracked_tile).collect(),
-                position_captions(n),
-                format!("{} {age} · {n} left", set.name()),
-            )
-        }
         Popup::Deck(set, age) => {
-            let mut cards: Vec<_> = faces()
+            let mut roster: Vec<_> = faces()
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.set == set && c.age == age)
+                .map(|(id, _)| id as FaceId)
                 .collect();
-            cards.sort_by_key(|(_, c)| (stack_index(c.color), c.title.clone()));
-            (
-                cards
-                    .iter()
-                    .map(|&(id, _)| Tile::Face(id as FaceId))
-                    .collect(),
-                Vec::new(),
+            let by_color = |&id: &FaceId| (stack_index(face(id).color), &face(id).title);
+            roster.sort_by_key(by_color);
+            let title = if game.tracking {
+                let mut cards = game.deck_knowledge(set, age);
+                cards.unknown.sort_by_key(by_color);
+                tracking = Some(cards);
+                format!("{} {age}", set.name())
+            } else {
                 format!(
                     "{} {age} · all {} cards · reference",
                     set.name(),
-                    cards.len()
-                ),
+                    roster.len()
+                )
+            };
+            (
+                roster.into_iter().map(Tile::Face).collect(),
+                Vec::new(),
+                title,
             )
         }
         Popup::Stack(player, color) => {
@@ -4068,39 +4211,38 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         view.popup = None;
         return;
     }
+    let tabs_h = if tracking.is_some() { 42. } else { 0. };
+    let room = vec2(area.w - 48., area.h - 80. - tabs_h);
     let n = tiles.len().max(1);
-    let caption_h = if captions.is_empty() { 12. } else { 34. };
-    let switch = game.tracking && matches!(popup, Popup::Deck(..));
-    let tabs_h = if switch { 42. } else { 0. };
-    let (room_w, room_h) = (area.w - 48., area.h - 80. - tabs_h);
-    let (per_row, cw, ch) = if popup == Popup::Specials {
+    let gap_y = if captions.is_empty() { 12. } else { 34. };
+    let grid = if popup == Popup::Specials {
         // Names need more horizontal space than playing cards. Lay the
         // tokens out as rows with the set emblem beside each label.
-        let cols = if room_h < 500. { 3 } else { 2 };
-        let height = (room_h / n.div_ceil(cols) as f32 - caption_h).min(54.);
-        (cols, (room_w / cols as f32 - 14.).min(240.), height)
+        let cols = if room.y < 500. { 3 } else { 2 };
+        let rows = n.div_ceil(cols);
+        PopupGrid {
+            cols,
+            rows,
+            card: vec2(
+                (room.x / cols as f32 - 14.).min(240.),
+                (room.y / rows as f32 - gap_y).min(54.),
+            ),
+            gap_y,
+        }
     } else {
-        // The column count that gives the largest cards.
-        let (per_row, cw) = (1..=n)
-            .map(|per_row| {
-                let rows = n.div_ceil(per_row) as f32;
-                let cw = 250f32
-                    .min((room_h / rows - caption_h) * CARD_W / CARD_H)
-                    .min(room_w / per_row as f32 - 14.);
-                (per_row, cw)
-            })
-            // Ties favor more columns: a wide window rather than a tall one.
-            .fold(
-                (1, 0.),
-                |best, next| if next.1 >= best.1 { next } else { best },
-            );
-        (per_row, cw, cw * CARD_H / CARD_W)
+        PopupGrid::cards(n, room, gap_y, 250.)
     };
-    let rows = n.div_ceil(per_row);
-    let pw = (per_row as f32 * (cw + 14.) + 34.)
-        .max(measure_face(&title, 16., Face::Title) + 76.)
-        .min(area.w);
-    let ph = tabs_h + 60. + rows as f32 * (ch + caption_h) + 10.;
+    // Size the window for both tabs so switching preserves the title bar,
+    // close button and drag offset, even for a depleted deck.
+    let tracking = tracking.map(|cards| TrackingPanel::new(cards, vec2(grid.width(), room.y)));
+    let tracking_h = tracking.as_ref().map_or(0., TrackingPanel::height);
+    let min_width = if tracking.is_some() {
+        340.
+    } else {
+        measure_face(&title, 16., Face::Title) + 76.
+    };
+    let pw = (grid.width() + 34.).max(min_width).min(area.w);
+    let ph = tabs_h + 70. + grid.height().max(tracking_h);
     // Centred over the table, then wherever its title bar was dragged; the
     // title bar always stays on the table so it can be dragged back.
     let x = area.x + (area.w - pw) / 2. + view.popup_offset.x;
@@ -4133,27 +4275,29 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         pal().accent,
         Face::Title,
     );
-    if switch {
-        let w = (r.w - 38.) / 2.;
-        for (i, text) in ["Tracking", "Card reference"].into_iter().enumerate() {
+    if tracking.is_some() {
+        let w = (r.w - 32. - 6.) / DeckTab::TABS.len() as f32;
+        for (i, (kind, text)) in DeckTab::TABS.into_iter().enumerate() {
             let tab = Rect::new(r.x + 16. + i as f32 * (w + 6.), r.y + 46., w, 36.);
-            let reference = i == 1;
             if input.button(
                 text,
                 tab,
                 true,
-                if view.deck_reference == reference {
+                if view.deck_tab == kind {
                     Style::Primary
                 } else {
                     Style::Secondary
                 },
             ) {
-                view.deck_reference = reference;
+                view.deck_tab = kind;
             }
         }
     }
     let close = Rect::new(r.right() - 38., r.y + 8., 28., 28.);
     let close_hover = close.contains(input.mouse);
+    if close_hover {
+        gfx::cursor(CursorIcon::PointingHand);
+    }
     // Selectable text beneath stays out of reach; the title bar drags.
     gfx::cover("popup", r);
     let bar = gfx::cover("popup-title", Rect::new(r.x, r.y, r.w - 46., 40.));
@@ -4176,23 +4320,33 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         pal().line,
     );
     centered("×", close.center().x, close.y + 21., 20., pal().ink, true);
+    let choice_panel = layout.choices;
+    if input.click
+        && (close_hover || (!r.contains(input.mouse) && !choice_panel.contains(input.mouse)))
+    {
+        view.popup = None;
+    }
+    let body = Rect::new(r.x + 17., r.y + tabs_h + 58., r.w - 34., r.h - tabs_h - 70.);
+    if let Some(tracking) = tracking
+        && view.deck_tab == DeckTab::Tracking
+    {
+        tracking.draw(input, art, view, body);
+        return;
+    }
     if tiles.is_empty() {
-        label(
+        centered(
             "Empty",
-            r.x + 24.,
-            r.y + tabs_h + 58. + ch / 2.,
+            body.center().x,
+            body.center().y,
             16.,
             pal().muted,
+            false,
         );
     }
+    let left = body.center().x - grid.width() / 2.;
+    let top = body.center().y - grid.height() / 2.;
     for (i, tile) in tiles.iter().enumerate() {
-        let (col, row) = (i % per_row, i / per_row);
-        let cr = Rect::new(
-            r.center().x - per_row as f32 * (cw + 14.) / 2. + 7. + col as f32 * (cw + 14.),
-            r.y + tabs_h + 58. + row as f32 * (ch + caption_h),
-            cw,
-            ch,
-        );
+        let cr = grid.tile(left, top, i);
         match *tile {
             Tile::Face(id) => {
                 // The reference includes cards that might currently be
@@ -4216,7 +4370,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                         pal().accent,
                     );
                     let font =
-                        16f32.min(16. * (cw - 6.) / measure_face(text, 16., Face::Title).max(1.));
+                        16f32.min(16. * (cr.w - 6.) / measure_face(text, 16., Face::Title).max(1.));
                     centered_title(text, cr.center().x, cr.y + cr.h * 0.74, font, pal().ink);
                 }
                 if let Some(tip) = tip
@@ -4239,7 +4393,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                     );
                 } else {
                     let font =
-                        16f32.min(16. * (cw - 6.) / measure_face(text, 16., Face::Title).max(1.));
+                        16f32.min(16. * (cr.w - 6.) / measure_face(text, 16., Face::Title).max(1.));
                     centered_title(
                         text,
                         cr.center().x,
@@ -4268,12 +4422,6 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                 pal().muted,
             );
         }
-    }
-    let choice_panel = layout.choices;
-    if input.click
-        && (close_hover || (!r.contains(input.mouse) && !choice_panel.contains(input.mouse)))
-    {
-        view.popup = None;
     }
 }
 
@@ -5807,7 +5955,7 @@ impl App {
             let settings = &self.settings;
             if g.tracking != settings.tracking {
                 g.tracking = settings.tracking;
-                self.view.deck_reference = false;
+                self.view.deck_tab = DeckTab::Tracking;
                 self.view.pinned = None;
             }
             if g.hints != settings.hints {
@@ -6695,6 +6843,79 @@ mod tests {
         let pill = zoom_reset_rect(2.0, vis);
         assert!(vis.contains(vec2(pill.x, pill.y)));
         assert!(vis.contains(vec2(pill.right(), pill.bottom())));
+    }
+
+    #[test]
+    fn tracking_fits_both_lists_even_when_one_is_empty() {
+        let back = TrackedCard {
+            set: Set::Base,
+            age: 1,
+            known: None,
+        };
+        for window in [vec2(1366., 768.), vec2(390., 844.), vec2(844., 390.)] {
+            let area = Layout::new(window, 1).popup;
+            let room = vec2(area.w - 48., area.h - 80. - 42.);
+            let reference = PopupGrid::cards(15, room, 12., 250.);
+            let room = vec2(reference.width(), room.y);
+            for (deck, unknown) in [(15, 15), (9, 9), (0, 9), (15, 0), (0, 0)] {
+                let cards = DeckKnowledge {
+                    order: vec![back; deck],
+                    unknown: vec![0; unknown],
+                };
+                let panel = TrackingPanel::new(cards, room);
+                assert!(panel.height() <= room.y + 0.01);
+                for (grid, count) in [(&panel.deck, deck), (&panel.unknown, unknown)] {
+                    assert!(grid.width() <= room.x + 0.01);
+                    assert_eq!(grid.height() == 0., count == 0);
+                    if count > 0 {
+                        let last = grid.tile(0., 0., count - 1);
+                        assert!(last.w > 0. && last.bottom() <= grid.height());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tracked_deck_tabs_keep_the_popup_and_drag_offset_fixed() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        let mut art = Art::default();
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            tracking: true,
+            ..Settings::default()
+        };
+        let game = Game::open(&settings, false, Some(614205)).unwrap();
+        for window in [vec2(1366., 768.), vec2(390., 844.), vec2(844., 390.)] {
+            let layout = Layout::new(window, 1);
+            let mut view = View {
+                popup: Some(Popup::Deck(Set::Base, 1)),
+                popup_offset: vec2(17., 9.),
+                ..View::default()
+            };
+            let mut rect: Option<Rect> = None;
+            for tab in [DeckTab::Tracking, DeckTab::Reference, DeckTab::Tracking] {
+                ctx.begin_pass(Default::default());
+                gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+                art.begin_frame(1., false);
+                let mut input = Input::blocked();
+                if let Some(r) = rect {
+                    let x = if tab == DeckTab::Tracking { 0.25 } else { 0.75 };
+                    input.mouse = vec2(r.x + r.w * x, r.y + 64.);
+                    input.click = true;
+                }
+                popup_window(&game, &input, &art, &mut view, &layout);
+                assert_eq!(view.deck_tab, tab);
+                let current = view.popup_rect.unwrap();
+                assert_eq!(current, *rect.get_or_insert(current));
+                assert_eq!(view.popup_offset, vec2(17., 9.));
+                gfx::end();
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+        std::fs::remove_file(&game.path).unwrap();
     }
 
     #[test]

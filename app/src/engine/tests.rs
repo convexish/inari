@@ -2610,6 +2610,33 @@ fn tracking_uses_only_the_viewers_unique_candidates_and_draw_order() {
 }
 
 #[test]
+fn deck_tracking_shows_known_positions_and_unlocated_cards_together() {
+    // P2 has seen enough of Base 2 to rule out Fermenting as the next
+    // draw, but cannot place it exactly. Mathematics has a known position.
+    let mut m = Match::with_options(
+        n::Expansions::from_bits(31).unwrap(),
+        211587,
+        true,
+        [true; 2],
+    )
+    .unwrap();
+    for step in 0..80 {
+        m.apply(m.random_step(step).unwrap()).unwrap();
+    }
+    let knowledge = deck_knowledge(m.game(), 1, Set::Base, 2);
+    assert_eq!(knowledge.order.len(), 9);
+    assert_eq!(face(knowledge.order[6].known.unwrap()).title, "MATHEMATICS");
+    assert_eq!(knowledge.unknown.len(), 9);
+    let unknown: Vec<_> = knowledge
+        .unknown
+        .iter()
+        .map(|id| face(*id).title.as_str())
+        .collect();
+    assert!(unknown.contains(&"FERMENTING"));
+    assert!(!unknown.contains(&"MATHEMATICS"));
+}
+
+#[test]
 fn tracking_exposes_unique_identities_in_junk_and_achievements() {
     let cards = vec![
         n::Card::from_code("B001").unwrap(), // Age 1 Red (public on board -> uniquely pins B002)
@@ -2651,7 +2678,20 @@ fn tracking_exposes_unique_identities_in_junk_and_achievements() {
     .with_tracking()
     .unwrap();
 
+    // A card can be unlocated even if the deck is empty: B046 and B047
+    // are somewhere in P1's hand and achievements, known only to P1.
+    assert_eq!(
+        deck_knowledge(&game, 0, Set::Base, 5),
+        DeckKnowledge::default()
+    );
+    let other = deck_knowledge(&game, 1, Set::Base, 5);
+    assert_eq!(face_codes(&other.unknown), ["B046", "B047"]);
+    assert!(other.order.is_empty());
     for viewer in 0..2 {
+        let possible = deck_knowledge(&game, viewer, Set::Base, 2);
+        assert_eq!(face_codes(&possible.unknown), ["B016", "B017"]);
+        assert_eq!(possible.order.len(), 1);
+        assert!(possible.order[0].known.is_none());
         assert_eq!(
             tracked_cards(&game, viewer, false, TrackedPile::AvailableAchievements),
             [

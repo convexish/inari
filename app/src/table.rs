@@ -99,6 +99,14 @@ pub struct TrackedCard {
     pub known: Option<FaceId>,
 }
 
+/// The deck from the top down and all cards with this back whose location
+/// the viewer cannot determine, including cards outside the deck.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct DeckKnowledge {
+    pub order: Vec<TrackedCard>,
+    pub unknown: Vec<FaceId>,
+}
+
 /// One secret in a Safe, oldest first: its back, the front if this viewer
 /// has learned it, and whether clicking it is a legal choice now.
 #[derive(Clone, PartialEq, Debug)]

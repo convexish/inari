@@ -15,8 +15,9 @@ use inno_engine::{Expansions, Match, Net, Record, Rng, SearchConfig, SearchTree,
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::engine;
+use super::faces::Set;
 use super::strength;
-use super::table::{TableView, TrackedCard, TrackedPile};
+use super::table::{DeckKnowledge, TableView, TrackedCard, TrackedPile};
 use super::theme::Theme;
 
 /// Setup, relative to the working directory. Windows starts in the exe's
@@ -833,6 +834,14 @@ impl Game {
         }
     }
 
+    pub fn deck_knowledge(&self, set: Set, age: u8) -> DeckKnowledge {
+        if self.tracking {
+            engine::deck_knowledge(self.play.m.game(), self.human, set, age)
+        } else {
+            DeckKnowledge::default()
+        }
+    }
+
     pub fn request_hint(&mut self) {
         if self.hints && self.human_turn() && !self.view.peeking && self.hint == Hint::Idle {
             self.hint = Hint::Searching;
@@ -1222,6 +1231,7 @@ mod tests {
         let mut game = Game::open(&settings, false, Some(728302)).unwrap();
         let pile = TrackedPile::Deck(Set::Base, 1);
         assert!(game.tracked_cards(pile).is_empty());
+        assert_eq!(game.deck_knowledge(Set::Base, 1), DeckKnowledge::default());
         game.request_hint();
         assert_eq!(game.hint, Hint::Idle);
 
@@ -1235,7 +1245,20 @@ mod tests {
         assert!(saved.hints && saved.tracking);
         game.hints = saved.hints;
         game.tracking = saved.tracking;
-        assert!(!game.tracked_cards(pile).is_empty());
+        let knowledge = game.deck_knowledge(Set::Base, 1);
+        assert!(!knowledge.order.is_empty());
+        assert_eq!(knowledge.order, game.tracked_cards(pile));
+        assert!(!knowledge.unknown.is_empty());
+        assert!(
+            game.view.players[game.human]
+                .hand
+                .iter()
+                .all(|id| !knowledge.unknown.contains(id))
+        );
+        game.switch_seats();
+        assert_ne!(game.deck_knowledge(Set::Base, 1), knowledge);
+        game.switch_seats();
+        assert_eq!(game.deck_knowledge(Set::Base, 1), knowledge);
         assert_eq!(game.play.search_params(true, game.sims).unwrap().1, 4096);
         let before = std::fs::read(&game.path).unwrap();
         game.request_hint();

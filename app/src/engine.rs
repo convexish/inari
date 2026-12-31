@@ -11,8 +11,9 @@ use inno_engine::{
 
 use super::faces::{COLORS, FaceId, ICONS, Lead, Set, by_code, face, paragraphs, stack_index};
 use super::table::{
-    Claimable, DecisionView, DeckRow, Entry, Held, OptionView, Outcome, Pile, PlayerView, Secret,
-    Seg, StackView, SupplyView, TableView, TrackedCard, TrackedPile, name, title_case,
+    Claimable, DecisionView, DeckKnowledge, DeckRow, Entry, Held, OptionView, Outcome, Pile,
+    PlayerView, Secret, Seg, StackView, SupplyView, TableView, TrackedCard, TrackedPile, name,
+    title_case,
 };
 
 /// The face of an engine card, by publisher code.
@@ -164,6 +165,30 @@ fn view_with_log(
     }
 }
 
+fn deck(set: Set, age: u8) -> n::Deck {
+    let set = n::CardSet::ALL
+        .into_iter()
+        .find(|&s| Set::from(s) == set)
+        .unwrap();
+    n::Deck { set, age }
+}
+
+/// Both lists come from this seat's beliefs, even when inspecting the parent
+/// during a subgame. The active tracker knows the current shared supply.
+pub fn deck_knowledge(game: &Game, viewer: usize, set: Set, age: u8) -> DeckKnowledge {
+    let Some(tracker) = game.tracker(player(viewer)) else {
+        return DeckKnowledge::default();
+    };
+    DeckKnowledge {
+        order: tracked_cards(game, viewer, false, TrackedPile::Deck(set, age)),
+        unknown: tracker
+            .unknown_cards(deck(set, age))
+            .into_iter()
+            .map(|id| face_of(game, id))
+            .collect(),
+    }
+}
+
 /// Only materialize the open pile. Supply piles (decks, junk and available
 /// achievements) are shared with a subgame, while parent boards have their
 /// own player piles and observer knowledge.
@@ -175,13 +200,7 @@ pub fn tracked_cards(
 ) -> Vec<TrackedCard> {
     let viewer = player(viewer);
     let (zone, player_pile) = match pile {
-        TrackedPile::Deck(set, age) => {
-            let set = n::CardSet::ALL
-                .into_iter()
-                .find(|&s| Set::from(s) == set)
-                .unwrap();
-            (Zone::Deck(n::Deck { set, age }), false)
-        }
+        TrackedPile::Deck(set, age) => (Zone::Deck(deck(set, age)), false),
         TrackedPile::Private(p, pile) => (
             match pile {
                 Pile::Hand => Zone::Hand(player(p)),
