@@ -41,7 +41,11 @@ declared per Figure in `src/catalog/figures.rs`.
 even when Homer tucks every Figure instead of junking it. The p29 example says
 the action continues, while p30 describes a color of a Figure "you junked";
 we confirmed initial-hand colors so Homer cannot erase all choices.
-The permission list is retained through payment, not chosen until afterward.
+The engine retains the available choices and all qualifying Figures from the
+initial hand through payment. After choosing a Decree, the player reveals one
+matching Figure from the junk before the effect. If several match, the player
+chooses which one to reveal. A Figure tucked by Homer is already public.
+A Decree authorized by karma needs no color proof.
 Non-Figures are still junked, and payment replacements do not count as successful
 junking for any other conditional. Meiji's initial hand is evaluated at the new
 action's timing, so the second regular action cannot borrow the opponent's hand.

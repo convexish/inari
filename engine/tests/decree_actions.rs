@@ -74,7 +74,93 @@ fn ordinary_decree_junks_the_entire_hand_before_selecting_from_initial_figure_co
     );
     assert!(game.position().cards(Zone::Hand(B)).is_empty()); // No Achieve-action Figure draw.
     assert_eq!(game.position().turn_owner(), B);
-    assert_eq!(events.len(), 5);
+    assert_eq!(events.len(), 6);
+}
+
+#[test]
+fn trade_reveals_only_a_paid_green_figure_before_drawing() {
+    let mut f = Fixture::default();
+    f.figure(Figure::Homer, Zone::Hand(A));
+    let vienna = f.card("C065", Zone::Hand(A));
+    f.figure(Figure::AlexanderTheGreat, Zone::Hand(A));
+    let green = f.figure(Figure::ShenKuo, Zone::Hand(A));
+    for _ in 0..3 {
+        f.tech(Color::Blue, 7, Zone::Deck(Deck::base(7)), vec![]);
+    }
+    let mut game = Game::new(f.position(), Expansions::FIGURES.union(Expansions::CITIES)).unwrap();
+    game.take_action(Action::Decree, ActionKind::Regular)
+        .unwrap();
+    let mut events = Vec::new();
+    select_decree(&mut game, &mut events, Decree::Trade);
+    assert!(game.position().cards(Zone::Junk).contains(&vienna));
+    assert!(revealed(&events).is_empty());
+    let after_payment = events.len();
+    finish(&mut game, &mut events);
+    assert_eq!(revealed(&events), [green]);
+    assert!(matches!(events[after_payment], Event::Revealed { card, .. } if card == green));
+    assert_eq!(game.position().cards(Zone::Hand(A)).len(), 3);
+}
+
+#[test]
+fn every_decree_lets_the_payer_choose_between_matching_figures_with_identical_backs() {
+    for (decree, codes) in [
+        (Decree::War, ["F001", "F002"]),
+        (Decree::Expansion, ["F004", "F005"]),
+        (Decree::Trade, ["F007", "F008"]),
+        (Decree::Advancement, ["F010", "F011"]),
+        (Decree::Rivalry, ["F013", "F014"]),
+    ] {
+        let mut f = Fixture::default();
+        let matches = codes.map(|code| f.card(code, Zone::Hand(A)));
+        // Two other ages qualify the hand without adding another match.
+        if decree == Decree::War {
+            f.card("F018", Zone::Hand(A));
+            f.card("F028", Zone::Hand(A));
+        } else {
+            f.card("F016", Zone::Hand(A));
+            f.card("F026", Zone::Hand(A));
+        }
+        f.tech(decree.color(), 1, Zone::Hand(A), vec![]);
+        for _ in 0..3 {
+            f.tech(Color::Blue, 7, Zone::Deck(Deck::base(7)), vec![]);
+        }
+        let mut game = Game::new(f.position(), Expansions::FIGURES)
+            .unwrap()
+            .with_tracking()
+            .unwrap();
+        game.take_action(Action::Decree, ActionKind::Regular)
+            .unwrap();
+        let mut events = Vec::new();
+        select_decree(&mut game, &mut events, decree);
+        let menu = decision(&mut game, &mut events);
+        assert_eq!(menu.player, A);
+        assert!(revealed(&events).is_empty());
+        assert_eq!(menu.options.len(), 2);
+        for card in matches {
+            let index = menu
+                .options
+                .iter()
+                .position(|option| {
+                    *option
+                        == Alternative::Reveal {
+                            target: TargetDescriptor::Known {
+                                card,
+                                source: Zone::Junk,
+                            },
+                        }
+                })
+                .unwrap();
+            let mut branch = game.clone();
+            branch.choose(index).unwrap();
+            let mut result = Vec::new();
+            finish(&mut branch, &mut result);
+            assert_eq!(revealed(&result), [card]);
+            assert_eq!(
+                branch.position().decree_location(decree),
+                DecreeLocation::Owned(A)
+            );
+        }
+    }
 }
 
 fn homer_hand() -> (Fixture, [CardId; 3], CardId) {
@@ -176,6 +262,27 @@ fn invalid_decrees_are_atomic_and_require_three_different_figure_values() {
         Err(Error::InvalidAction)
     );
     assert_eq!(base, before);
+}
+
+#[test]
+fn decree_karma_skips_the_reveal_even_when_the_hand_also_qualifies_normally() {
+    let mut f = Fixture::default();
+    f.figure(Figure::Nightingale, Zone::Board(A, Color::Yellow));
+    let figures = ordinary_hand(&mut f, A);
+    let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+    game.take_action(Action::Decree, ActionKind::Regular)
+        .unwrap();
+    let mut events = Vec::new();
+    for card in &figures[..2] {
+        choose_card(&mut game, &mut events, *card);
+    }
+    select_decree(&mut game, &mut events, Decree::Expansion);
+    finish(&mut game, &mut events);
+    assert!(revealed(&events).is_empty());
+    assert_eq!(
+        game.position().decree_location(Decree::Expansion),
+        DecreeLocation::Owned(A)
+    );
 }
 
 #[test]
@@ -349,7 +456,7 @@ fn payment_is_required_even_when_the_chosen_decree_only_returns_an_opponents_tok
         finish(&mut game, &mut events),
         Status::Complete(ReturnValue::Unit)
     );
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 5);
     assert_eq!(
         game.position().decree_location(Decree::Expansion),
         DecreeLocation::Supply
@@ -373,7 +480,7 @@ fn terminal_decree_effect_preserves_payment_but_aborts_claim_and_turn_advancemen
     let mut events = Vec::new();
     select_decree(&mut game, &mut events, Decree::Trade);
     assert_eq!(finish(&mut game, &mut events), Status::Winner(B));
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
     assert_eq!(game.position().cards(Zone::Junk).len(), 3);
     assert_eq!(
         game.position().decree_location(Decree::Trade),

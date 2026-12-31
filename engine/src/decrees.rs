@@ -1,6 +1,6 @@
 //! Figures Decree identities and singular ownership, separate from specials.
 
-use crate::{ActionKind, Color, Error, Player, Position, Zone};
+use crate::{ActionKind, CardId, Color, Error, Player, Position, Zone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decree {
@@ -41,7 +41,10 @@ impl Decree {
 
 impl Position {
     /// Initial-hand permissions, before any payment movement or replacement.
-    pub(crate) fn decree_action_options(&self, kind: ActionKind) -> Result<Vec<Decree>, Error> {
+    pub(crate) fn decree_action_options(
+        &self,
+        kind: ActionKind,
+    ) -> Result<Vec<(Decree, Vec<CardId>)>, Error> {
         let owner = self.turn_owner;
         if !self.figures()
             || (!self.meiji_active(owner)
@@ -54,13 +57,13 @@ impl Position {
         }
         let mut count = 0;
         let mut values = 0_u16;
-        let mut colors = 0_u8;
+        let mut proofs = Color::ALL.map(|_| Vec::new());
         for target in self.action_hand(kind) {
             let card = self.card(target.card);
             if card.figure.is_some() {
                 count += 1;
                 values |= 1 << card.value;
-                colors |= 1 << card.color as u8;
+                proofs[card.color as usize].push(target.card);
             }
         }
         if count == 0 {
@@ -75,11 +78,18 @@ impl Position {
             .collect();
         Ok(Decree::ALL
             .into_iter()
-            .filter(|&decree| {
-                (values.count_ones() >= 3 && colors & (1 << decree.color() as u8) != 0)
-                    || grants.iter().any(|&(granted, figures)| {
-                        granted.is_none_or(|granted| granted == decree) && count >= figures
-                    })
+            .filter_map(|decree| {
+                // Public karma can authorize a Decree without proving a color.
+                if grants.iter().any(|&(granted, figures)| {
+                    granted.is_none_or(|granted| granted == decree) && count >= figures
+                }) {
+                    Some((decree, Vec::new()))
+                } else if values.count_ones() >= 3 {
+                    let cards = &mut proofs[decree.color() as usize];
+                    (!cards.is_empty()).then(|| (decree, std::mem::take(cards)))
+                } else {
+                    None
+                }
             })
             .collect())
     }

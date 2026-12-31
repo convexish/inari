@@ -396,6 +396,12 @@ impl<'a> Remap<'a> {
             _ => {}
         }
         match task {
+            Task::PaidDecree(_, cards, context) => {
+                for card in cards {
+                    self.physical(card);
+                }
+                self.context(context);
+            }
             Task::Verify(task) => self.task(task),
             Task::VerifyWhen(proof) => {
                 self.task(&mut proof.task);
@@ -833,9 +839,15 @@ impl<'a> Remap<'a> {
                 }
                 self.outcome_option(last);
             }
+            Frame::DecreePayment { allowed, .. } => {
+                for (_, cards) in allowed {
+                    for card in cards {
+                        self.physical(card);
+                    }
+                }
+            }
             Frame::Dogma(_)
             | Frame::Subgame(_)
-            | Frame::DecreePayment { .. }
             | Frame::JunkAvailableSpecials { .. }
             | Frame::EndAction { .. }
             | Frame::EndSpecials { .. }

@@ -978,6 +978,7 @@ enum Task {
         player: Player,
         card: CardId,
     },
+    PaidDecree(Decree, Vec<CardId>, Context),
     DecreeValue(u8),
     DecreeReturn(Target),
     DecreeBlindReturn(Box<BlindReturn>),
@@ -1088,7 +1089,7 @@ enum Frame {
     Decree(Box<DecreeProgress>),
     DecreePayment {
         context: Context,
-        allowed: Vec<Decree>,
+        allowed: Vec<(Decree, Vec<CardId>)>,
     },
     /// Immediate consequences cannot overwrite the committed operation result.
     ReturnOutcome(HeldOutcome),
@@ -2410,6 +2411,28 @@ impl Game {
                     Operation::JunkAvailableSpecial { special },
                     context,
                 ));
+            }
+            Task::PaidDecree(decree, cards, context) => {
+                self.frames
+                    .push(Frame::operation(Operation::IssueDecree { decree }, context));
+                // Karma needs no proof, and Homer can tuck the Figures face up.
+                // The payer remembers each Figure even after it enters the junk.
+                let proofs: Vec<_> = cards
+                    .into_iter()
+                    .filter(|&card| self.position.locate(card) == Some(Zone::Junk))
+                    .map(|card| {
+                        let target = Target {
+                            card,
+                            physical: Zone::Junk,
+                            logical: LogicalZone::Physical(Zone::Junk),
+                        };
+                        let known = HeldCard::new(card, Evidence::known_to(context.controller));
+                        (Operation::Reveal { target }, Some(known))
+                    })
+                    .collect();
+                if !proofs.is_empty() {
+                    self.choose_operation_references(context, proofs, false);
+                }
             }
             Task::DecreeValue(value) => self.select_decree_value(value),
             Task::DecreeReturn(target) => self.return_decree_card(target),
@@ -3787,18 +3810,21 @@ impl Game {
 
     #[cold]
     #[inline(never)]
-    fn resume_decree_payment(&mut self, context: Context, allowed: Vec<Decree>) {
+    fn resume_decree_payment(&mut self, context: Context, allowed: Vec<(Decree, Vec<CardId>)>) {
         // Freeze permissions from the initial hand, but do not offer
         // the choice until all junk attempts and reactions finish.
         self.frames.push(Frame::Choose {
             player: context.controller,
             options: DecisionOptions::new(
-                allowed.iter().copied().map(Alternative::Decree).collect(),
+                allowed
+                    .iter()
+                    .map(|&(decree, _)| Alternative::Decree(decree))
+                    .collect(),
                 context,
             ),
             tasks: allowed
                 .into_iter()
-                .map(|decree| Task::Operation(Operation::IssueDecree { decree }, context))
+                .map(|(decree, cards)| Task::PaidDecree(decree, cards, context))
                 .collect(),
         });
         // The whole hand goes to the unordered junk, as in Fission's sweep.
