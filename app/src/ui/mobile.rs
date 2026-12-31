@@ -231,11 +231,7 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
     let available = &supply.achievements;
     if achieve_hover {
         gfx::cursor(CursorIcon::PointingHand);
-        view.tooltip = Some(format!(
-            "Available achievements: {} card{}\nClick to see available achievements",
-            available.len(),
-            if available.len() == 1 { "" } else { "s" }
-        ));
+        view.tooltip = Some("Available achievements".into());
         if input.click {
             view.popup = Some(Popup::AvailableAchievements);
         }
@@ -271,20 +267,9 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
     );
     if junk_hover {
         gfx::cursor(CursorIcon::PointingHand);
-        let cards = if supply.junk_visible {
-            names(&supply.junk)
-        } else {
-            backs(&supply.junk)
-        };
-        view.tooltip = Some(format!(
-            "Junk: {junk_count} card{}\n{}: {cards}\nClick to see the junk",
-            if junk_count == 1 { "" } else { "s" },
-            if supply.junk_visible {
-                "Cards"
-            } else {
-                "Backs"
-            },
-        ));
+        let (text, icons) = junk_tooltip(game);
+        view.tooltip = Some(text);
+        view.tooltip_icons = icons;
         if input.click {
             view.popup = Some(Popup::Junk);
         }

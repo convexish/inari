@@ -404,6 +404,7 @@ pub fn paragraphs(id: FaceId, martian_internet_printed: bool) -> Cow<'static, [P
 }
 
 /// Private piles are represented solely by sorted backs for the opponent.
+#[cfg(test)]
 pub fn backs(cards: &[FaceId]) -> String {
     let mut backs: Vec<_> = cards
         .iter()

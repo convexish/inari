@@ -15,7 +15,7 @@ use eframe::egui::{self, CursorIcon, TextureHandle};
 use inno_engine::{Color as CardColor, Icon, Special, Splay};
 
 use super::faces::{
-    COLORS, CityIcon, FaceId, ICONS, Lead, Set, backs, face, faces, icon_named, names, paragraphs,
+    COLORS, CityIcon, FaceId, ICONS, Lead, Set, face, faces, icon_named, names, paragraphs,
     stack_index,
 };
 use super::gfx::{
@@ -1387,10 +1387,71 @@ fn face_line(id: FaceId) -> String {
     format!("{} {} [{} {}]", f.code, f.title, f.value, f.color.name())
 }
 
-/// Only the public back of a face-down card: set and age.
-fn back(id: FaceId) -> String {
-    let f = face(id);
-    format!("{} {}", f.set.name(), f.age)
+fn pile_backs(cards: &[FaceId]) -> Vec<(Set, u8)> {
+    cards
+        .iter()
+        .map(|&id| {
+            let f = face(id);
+            (f.set, f.age)
+        })
+        .collect()
+}
+
+fn achievement_tiles(game: &Game, player: usize) -> Vec<Tile> {
+    let p = &game.view.players[player];
+    let mut tiles: Vec<Tile> = if game.tracking {
+        game.tracked_cards(TrackedPile::Achievements(player))
+            .into_iter()
+            .map(tracked_tile)
+            .collect()
+    } else {
+        p.achievements
+            .iter()
+            .filter_map(|held| match *held {
+                Held::Card(id) => Some(Tile::Back(face(id).set, face(id).age)),
+                _ => None,
+            })
+            .collect()
+    };
+    tiles.extend(p.achievements.iter().filter_map(|held| match *held {
+        Held::Card(_) => None,
+        Held::Special(sp) => Some(Tile::Token(
+            Glyph::Achievement,
+            title_case(sp.name()),
+            Some(special_summary(sp)),
+        )),
+        Held::Museum(n) => Some(Tile::Token(Glyph::Museum, format!("Museum {n}"), None)),
+    }));
+    tiles.extend(
+        p.decrees
+            .iter()
+            .map(|(d, color)| Tile::Decree(format!("{d} Decree"), *color)),
+    );
+    tiles
+}
+
+fn junk_tooltip(game: &Game) -> (String, TooltipIcons) {
+    let supply = &game.view.supply;
+    let specials: Vec<_> = supply
+        .junk_specials
+        .iter()
+        .map(|&sp| title_case(sp.name()))
+        .collect();
+    let mut text = "Junk".to_owned();
+    let icons = if supply.junk_visible && !supply.junk.is_empty() {
+        text.push('\n');
+        text.push_str(&names(&supply.junk));
+        TooltipIcons::None
+    } else if !supply.junk.is_empty() {
+        TooltipIcons::Backs(pile_backs(&supply.junk))
+    } else {
+        TooltipIcons::None
+    };
+    if !specials.is_empty() {
+        text.push('\n');
+        text.push_str(&specials.join(", "));
+    }
+    (text, icons)
 }
 
 /// A zone counted in a player's summary.
@@ -1505,94 +1566,68 @@ impl Zone {
     }
 }
 
-fn zone_tip(zone: Zone, game: &Game, player: usize) -> String {
+fn zone_tooltip(zone: Zone, game: &Game, player: usize) -> (String, TooltipIcons) {
     let v = &game.view;
     let p = &v.players[player];
     match zone {
-        Zone::Achievements => {
-            let held = p
-                .achievements
-                .iter()
-                .map(|a| match a {
-                    Held::Card(c) => back(*c),
-                    Held::Special(s) => title_case(s.name()),
-                    Held::Museum(id) => format!("Museum {id}"),
-                })
-                .chain(p.decrees.iter().map(|(d, _)| format!("{d} Decree")))
-                .collect::<Vec<_>>();
-            format!(
-                "Achievements: {} of {} needed to win{}{}",
-                p.achievement_count,
-                v.achievements_needed,
-                if v.cities {
-                    " (includes active flags and fountains)"
-                } else {
-                    ""
-                },
-                if held.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n{}", held.join(", "))
-                }
-            )
-        }
+        Zone::Achievements => (
+            "Achievements".into(),
+            TooltipIcons::Achievements(achievement_tiles(game, player)),
+        ),
         Zone::Score => {
-            let mut values: Vec<u8> = p.score.iter().map(|&id| face(id).value).collect();
-            values.sort_unstable_by(|a, b| b.cmp(a));
-            let cards: i64 = values.iter().map(|&v| i64::from(v)).sum();
-            format!(
-                "Score {} ({} cards in the score pile, {} from bonuses){}{}",
-                p.score_total,
-                p.score.len(),
-                p.bonus_score,
-                if p.score_visible && !values.is_empty() {
-                    format!(
-                        "\nCard values: {} (total {cards})",
-                        values
-                            .iter()
-                            .map(u8::to_string)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                } else if !p.score_visible {
-                    format!("\nBacks: {}", backs(&p.score))
-                } else {
-                    String::new()
-                },
-                if p.bonuses.is_empty() {
-                    String::new()
-                } else {
-                    "\nBonus icons: the highest scores its value, each other one point:".to_string()
-                },
-            )
+            let backs = pile_backs(&p.score);
+            let icons = if backs.is_empty() && p.bonuses.is_empty() {
+                TooltipIcons::None
+            } else {
+                TooltipIcons::Score {
+                    backs,
+                    bonuses: p.bonuses.clone(),
+                    bonus_score: p.bonus_score,
+                }
+            };
+            ("Score".into(), icons)
         }
-        Zone::Hand => format!(
-            "Hand: {} cards{}",
-            p.hand.len(),
-            if !p.hand_visible {
-                format!("\nBacks: {}", backs(&p.hand))
+        Zone::Hand => (
+            "Hand".into(),
+            if p.hand.is_empty() {
+                TooltipIcons::None
             } else {
-                String::new()
-            }
+                TooltipIcons::Backs(pile_backs(&p.hand))
+            },
         ),
-        Zone::Forecast => format!(
-            "Forecast: {} cards, limit {}{}",
-            p.forecast.len(),
-            p.forecast_limit,
-            if !p.forecast_visible {
-                format!("\nBacks: {}", backs(&p.forecast))
+        Zone::Forecast => (
+            "Forecast".into(),
+            if p.forecast.is_empty() {
+                TooltipIcons::None
             } else {
-                String::new()
-            }
+                TooltipIcons::Backs(pile_backs(&p.forecast))
+            },
         ),
-        Zone::Safe => format!("Safe: {} secrets / {} capacity", p.safe.len(), p.safe_limit),
-        Zone::Museums => format!(
-            "{} Museum{}. {} available; {} junked.",
-            p.museums.len(),
-            if p.museums.len() == 1 { "" } else { "s" },
-            v.supply.museums_available,
-            v.supply.museums_junked
-        ),
+        Zone::Safe => ("Safe".into(), TooltipIcons::None),
+        Zone::Museums => {
+            let text = if v.supply.museums_junked > 0 {
+                format!(
+                    "Museums\n{} available · {} junked",
+                    v.supply.museums_available, v.supply.museums_junked
+                )
+            } else {
+                format!("Museums\n{} available", v.supply.museums_available)
+            };
+            let icons = if p.museums.is_empty() {
+                TooltipIcons::None
+            } else {
+                TooltipIcons::Backs(
+                    p.museums
+                        .iter()
+                        .map(|&(_, id)| {
+                            let f = face(id);
+                            (f.set, f.age)
+                        })
+                        .collect(),
+                )
+            };
+            (text, icons)
+        }
     }
 }
 
@@ -1602,7 +1637,7 @@ fn safe_popup_rect(anchor: Rect, count: usize, width_limit: f32) -> Rect {
         anchor.x.clamp(8., (width_limit - width - 8.).max(8.)),
         anchor.bottom(),
         width,
-        152.,
+        136.,
     )
 }
 
@@ -1713,7 +1748,7 @@ fn safe_popup(
     panel(r);
     title(
         &format!(
-            "{} Safe · {}/{} · oldest to newest",
+            "{} Safe · {}/{}",
             if player == game.human {
                 "Your"
             } else {
@@ -1728,7 +1763,7 @@ fn safe_popup(
         pal().accent,
     );
     if cards.is_empty() {
-        label("No secrets", r.x + 12., r.y + 66., 16., pal().muted);
+        label("Empty", r.x + 12., r.y + 66., 16., pal().muted);
     }
     let mut picked = None;
     for (i, card) in cards.iter().enumerate() {
@@ -1805,10 +1840,7 @@ fn safe_popup(
                 false,
             );
             if hover {
-                view.tooltip =
-                    Some(card.known.map(face_line).unwrap_or_else(|| {
-                        "Unknown secret; its front cannot be inspected.".into()
-                    }));
+                view.tooltip = card.known.map(face_line);
             }
         }
         if option.is_some_and(|i| game.hint == Hint::Ready(i)) {
@@ -1821,13 +1853,6 @@ fn safe_popup(
             }
         }
     }
-    label(
-        "Click a glowing secret to select it.",
-        r.x + 12.,
-        r.bottom() - 8.,
-        11.,
-        pal().muted,
-    );
     if let Some(index) = picked {
         play_option(game, view, index);
         view.safe = None;
@@ -2050,7 +2075,13 @@ fn peeks(st: &StackView, r: Rect, color: CardColor) {
 enum TooltipIcons {
     #[default]
     None,
-    Score(Vec<u8>),
+    Score {
+        backs: Vec<(Set, u8)>,
+        bonuses: Vec<u8>,
+        bonus_score: i64,
+    },
+    Backs(Vec<(Set, u8)>),
+    Achievements(Vec<Tile>),
     Splay(Vec<(BuriedIcon, usize)>),
 }
 
@@ -2604,16 +2635,13 @@ fn zone_interaction(
         }
         return;
     }
-    let mut tip = zone_tip(zone, game, player);
     let popup = zone.popup(player);
     if popup.is_some() {
         gfx::cursor(CursorIcon::PointingHand);
-        tip.push_str("\nClick to view.");
     }
-    view.tooltip = Some(tip);
-    if zone == Zone::Score {
-        view.tooltip_icons = TooltipIcons::Score(game.view.players[player].bonuses.clone());
-    }
+    let (text, icons) = zone_tooltip(zone, game, player);
+    view.tooltip = Some(text);
+    view.tooltip_icons = icons;
     if input.click && popup.is_some() {
         view.popup = popup;
     }
@@ -2628,18 +2656,11 @@ fn deck_target(
     n: usize,
     hit: Rect,
 ) {
+    let _ = game;
     if hit.contains(input.mouse) {
         draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
         gfx::cursor(CursorIcon::PointingHand);
-        view.tooltip = Some(format!(
-            "{} {age}: {n} left\nClick to {}",
-            set.name(),
-            if game.tracking {
-                "see draw order and reference"
-            } else {
-                "list all cards in this deck"
-            }
-        ));
+        view.tooltip = Some(format!("{} {age} · {n}", set.name()));
         if input.click {
             view.popup = Some(Popup::Deck(set, age));
         }
@@ -2679,15 +2700,9 @@ fn achievement_chip(
     }
     if Rect::new(tile.x, tile.y, pitch, tile.h).contains(input.mouse) {
         view.tooltip = Some(if legal {
-            format!(
-                "{} {age} achievement\nClick to claim (right-click to see all)",
-                set.name()
-            )
+            format!("Achieve {} {age}", set.name())
         } else {
-            format!(
-                "{} {age} achievement\nClick to see available achievements",
-                set.name()
-            )
+            format!("{} {age}", set.name())
         });
         gfx::cursor(CursorIcon::PointingHand);
         if legal {
@@ -3354,36 +3369,8 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         }
         Popup::Achievements(player) => {
             let p = &game.view.players[player];
-            let mut tiles: Vec<Tile> = if game.tracking {
-                game.tracked_cards(TrackedPile::Achievements(player))
-                    .into_iter()
-                    .map(tracked_tile)
-                    .collect()
-            } else {
-                p.achievements
-                    .iter()
-                    .filter_map(|held| match *held {
-                        Held::Card(id) => Some(Tile::Back(face(id).set, face(id).age)),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            tiles.extend(p.achievements.iter().filter_map(|held| match *held {
-                Held::Card(_) => None,
-                Held::Special(sp) => Some(Tile::Token(
-                    Glyph::Achievement,
-                    title_case(sp.name()),
-                    Some(special_summary(sp)),
-                )),
-                Held::Museum(n) => Some(Tile::Token(Glyph::Museum, format!("Museum {n}"), None)),
-            }));
-            tiles.extend(
-                p.decrees
-                    .iter()
-                    .map(|(d, color)| Tile::Decree(format!("{d} Decree"), *color)),
-            );
             (
-                tiles,
+                achievement_tiles(game, player),
                 Vec::new(),
                 format!(
                     "{owner} achievements · {} of {} needed",
@@ -3512,26 +3499,42 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         view.popup = None;
         return;
     }
+    let score_bonuses = match popup {
+        Popup::Pile(player, Pile::Score) => {
+            let p = &game.view.players[player];
+            (!p.bonuses.is_empty()).then_some((p.bonuses.as_slice(), p.bonus_score))
+        }
+        _ => None,
+    };
     let tabs_h = if tracking.is_some() { 42. } else { 0. };
     let room = vec2(area.w - 48., area.h - 80. - tabs_h);
     let n = tiles.len().max(1);
     let gap_y = if captions.is_empty() { 12. } else { 34. };
+    // Reserve the same columns for sizing and drawing. The card grid can
+    // then use the remaining height without changing how the bonuses wrap.
+    let bonus_cols = (((room.x - 6.) / 42.).floor() as usize).max(1);
+    let (min_bonus_w, bonuses_h) = score_bonuses.map_or((0., 0.), |(bonuses, _)| {
+        let width = bonuses.len().min(bonus_cols) as f32 * 42. - 8.;
+        let rows = bonuses.len().div_ceil(bonus_cols);
+        (width.max(180.) + 48., 30. + rows as f32 * 42.)
+    });
+    let card_room = vec2(room.x, (room.y - bonuses_h).max(80.));
     let grid = if popup == Popup::Specials {
         // Names need more horizontal space than playing cards. Lay the
         // tokens out as rows with the set emblem beside each label.
-        let cols = if room.y < 500. { 3 } else { 2 };
+        let cols = if card_room.y < 500. { 3 } else { 2 };
         let rows = n.div_ceil(cols);
         PopupGrid {
             cols,
             rows,
             card: vec2(
-                (room.x / cols as f32 - 14.).min(240.),
-                (room.y / rows as f32 - gap_y).min(54.),
+                (card_room.x / cols as f32 - 14.).min(240.),
+                (card_room.y / rows as f32 - gap_y).min(54.),
             ),
             gap_y,
         }
     } else {
-        PopupGrid::cards(n, room, gap_y, 250.)
+        PopupGrid::cards(n, card_room, gap_y, 250.)
     };
     // Size the window for both tabs so switching preserves the title bar,
     // close button and drag offset, even for a depleted deck.
@@ -3541,9 +3544,15 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
         340.
     } else {
         measure_face(&title, 16., Face::Title) + 76.
-    };
+    }
+    .max(min_bonus_w);
     let pw = (grid.width() + 34.).max(min_width).min(area.w);
-    let ph = tabs_h + 70. + grid.height().max(tracking_h);
+    let cards_h = if tiles.is_empty() && score_bonuses.is_some() {
+        36.
+    } else {
+        grid.height()
+    };
+    let ph = tabs_h + 70. + bonuses_h + cards_h.max(tracking_h);
     // Centred over the table, then wherever its title bar was dragged; the
     // title bar always stays on the table so it can be dragged back.
     let x = area.x + (area.w - pw) / 2. + view.popup_offset.x;
@@ -3627,16 +3636,46 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     {
         view.popup = None;
     }
-    let body = Rect::new(r.x + 17., r.y + tabs_h + 58., r.w - 34., r.h - tabs_h - 70.);
+    let mut body = Rect::new(r.x + 17., r.y + tabs_h + 58., r.w - 34., r.h - tabs_h - 70.);
     if let Some(tracking) = tracking
         && view.deck_tab == DeckTab::Tracking
     {
         tracking.draw(input, art, view, body);
         return;
     }
+    if let Some((bonuses, bonus_score)) = score_bonuses {
+        heading(
+            &format!("Bonuses  +{bonus_score}"),
+            body.x + 7.,
+            body.y + 14.,
+            15.,
+            pal().accent,
+        );
+        let mut row_bottom = body.y + 24.;
+        for (i, &value) in bonuses.iter().enumerate() {
+            let bx = body.x + 7. + (i % bonus_cols) as f32 * 42.;
+            let by = body.y + 24. + (i / bonus_cols) as f32 * 42.;
+            BuriedIcon::Bonus(value).draw(art, bx, by, 34.);
+            row_bottom = by + 34.;
+        }
+        draw_line(
+            body.x + 4.,
+            row_bottom + 7.,
+            body.right() - 4.,
+            row_bottom + 7.,
+            1.,
+            pal().wire,
+        );
+        body.y += bonuses_h;
+        body.h -= bonuses_h;
+    }
     if tiles.is_empty() {
         centered(
-            "Empty",
+            if score_bonuses.is_some() {
+                "No cards in score pile"
+            } else {
+                "Empty"
+            },
             body.center().x,
             body.center().y,
             16.,
@@ -3811,6 +3850,42 @@ fn zoom_overlay(art: &Art, view: &View, input: &Input, size: Vec2) {
     art.draw_full(id, Rect::new(x, y, w, h));
 }
 
+fn draw_mini_tile(art: &Art, tile: &Tile, cr: Rect, inv: f32) {
+    match tile {
+        Tile::Face(id) => art.draw(*id, cr),
+        Tile::Back(set, age) => card_back(art, *set, *age, cr, false),
+        Tile::Token(glyph, text, _) => {
+            boxed(cr, 5. * inv, pal().strip, pal().accent);
+            let g = 20. * inv;
+            art.glyph(
+                *glyph,
+                cr.center().x - g / 2.,
+                cr.y + cr.h * 0.16,
+                g,
+                pal().accent,
+            );
+            let base = 11.5 * inv;
+            let font =
+                base.min(base * (cr.w - 8. * inv) / measure_face(text, base, Face::Title).max(1.));
+            centered_title(text, cr.center().x, cr.y + cr.h * 0.78, font, pal().ink);
+        }
+        Tile::Decree(text, color) => {
+            let [_, band, _, tint] = pal().card(*color);
+            boxed(cr, 5. * inv, tint, band);
+            let base = 11.5 * inv;
+            let font =
+                base.min(base * (cr.w - 8. * inv) / measure_face(text, base, Face::Title).max(1.));
+            centered_title(
+                text,
+                cr.center().x,
+                cr.center().y + font * 0.36,
+                font,
+                pal().card_ink,
+            );
+        }
+    }
+}
+
 fn draw_tooltip_box(
     art: &Art,
     text: &str,
@@ -3822,50 +3897,129 @@ fn draw_tooltip_box(
     let inv = 1. / zoom.max(1.);
     let font = 14. * inv;
     let line_h = 19. * inv;
-    let rows = lines(text, 340. * inv, font);
-    let bonuses = match icons {
-        TooltipIcons::Score(bonuses) => bonuses.as_slice(),
-        _ => &[],
+    let pad_x = 11. * inv;
+    let pad_y = 8. * inv;
+    let rows = if text.is_empty() {
+        Vec::new()
+    } else {
+        lines(text, 340. * inv, font)
     };
-    let bonus_row = if bonuses.is_empty() { 0. } else { 26. * inv };
-    let w = rows
+    let has_visual = match icons {
+        TooltipIcons::None => false,
+        TooltipIcons::Score { backs, bonuses, .. } => !backs.is_empty() || !bonuses.is_empty(),
+        TooltipIcons::Backs(backs) => !backs.is_empty(),
+        TooltipIcons::Achievements(tiles) => !tiles.is_empty(),
+        TooltipIcons::Splay(grouped) => !grouped.is_empty(),
+    };
+    let title_style = has_visual || rows.len() > 1;
+    let text_w = rows
         .iter()
-        .map(|l| measure(l, font, false))
-        .fold(bonuses.len() as f32 * 24. * inv, f32::max)
-        + 20. * inv;
-    let mut tiles = Vec::new();
-    let mut tile_width = 0f32;
-    let mut tile_height = 0.;
-    let size = 34. * inv;
-    let count_size = 22. * inv;
-    if let TooltipIcons::Splay(grouped) = icons {
-        let limit = (vis.w - 36. * inv).min(440. * inv);
-        let mut x = 0.;
-        let mut y = 0.;
-        for &(icon, count) in grouped {
-            let multiplier = if count > 1 {
-                format!("×{count}")
-            } else {
-                String::new()
-            };
-            let width = size
-                + if count > 1 {
-                    4. * inv + measure(&multiplier, count_size, true)
-                } else {
-                    0.
-                };
-            if x > 0. && x + width > limit {
-                x = 0.;
-                y += size + 10. * inv;
-            }
-            tiles.push((icon, multiplier, x, y));
-            tile_width = tile_width.max(x + width);
-            tile_height = y + size;
-            x += width + 14. * inv;
+        .enumerate()
+        .map(|(i, l)| measure(l, font, title_style && i == 0))
+        .fold(0f32, f32::max);
+    let text_h = rows.len() as f32 * line_h;
+    let visual_gap = if !rows.is_empty() && has_visual {
+        6. * inv
+    } else {
+        0.
+    };
+
+    // Precompute visual content dimensions.
+    let chip_w = 22. * inv;
+    let chip_h = 28. * inv;
+    let chip_gap = 4. * inv;
+    let backs_size = |count: usize| -> (usize, f32, f32) {
+        if count == 0 {
+            return (0, 0., 0.);
         }
-    }
-    let w = w.max(tile_width + 20. * inv);
-    let h = rows.len() as f32 * line_h + 12. * inv + bonus_row + tile_height;
+        let cols = count.min(8);
+        let rows = count.div_ceil(cols);
+        let w = cols as f32 * (chip_w + chip_gap) - chip_gap;
+        let h = rows as f32 * (chip_h + chip_gap) - chip_gap;
+        (cols, w, h)
+    };
+
+    let bonus_size = 26. * inv;
+    let bonus_gap = 6. * inv;
+    let ach_w = 92. * inv;
+    let ach_h = 65. * inv;
+    let ach_gap = 6. * inv;
+
+    let mut splay_tiles = Vec::new();
+    let (visual_w, visual_h) = match icons {
+        TooltipIcons::None => (0f32, 0f32),
+        TooltipIcons::Backs(backs) => {
+            let (_, w, h) = backs_size(backs.len());
+            (w, h)
+        }
+        TooltipIcons::Score {
+            backs,
+            bonuses,
+            bonus_score,
+        } => {
+            let (_, bw, bh) = backs_size(backs.len());
+            let (lw, lh) = if bonuses.is_empty() {
+                (0., 0.)
+            } else {
+                let cols = bonuses.len().min(8);
+                let b_rows = bonuses.len().div_ceil(cols);
+                let score_label = format!("+{bonus_score}");
+                let extra = 6. * inv + measure(&score_label, font, true);
+                let w = cols as f32 * (bonus_size + bonus_gap) - bonus_gap
+                    + if b_rows == 1 { extra } else { 0. };
+                let h = b_rows as f32 * (bonus_size + bonus_gap) - bonus_gap
+                    + if b_rows > 1 { line_h } else { 0. };
+                (w, h)
+            };
+            let gap = if bh > 0. && lh > 0. { 6. * inv } else { 0. };
+            (bw.max(lw), bh + gap + lh)
+        }
+        TooltipIcons::Achievements(tiles) => {
+            if tiles.is_empty() {
+                (0., 0.)
+            } else {
+                let cols = tiles.len().min(4);
+                let t_rows = tiles.len().div_ceil(cols);
+                let w = cols as f32 * (ach_w + ach_gap) - ach_gap;
+                let h = t_rows as f32 * (ach_h + ach_gap) - ach_gap;
+                (w, h)
+            }
+        }
+        TooltipIcons::Splay(grouped) => {
+            let size = 34. * inv;
+            let count_size = 22. * inv;
+            let limit = (vis.w - 36. * inv).min(440. * inv);
+            let mut x = 0.;
+            let mut y = 0.;
+            let mut w = 0f32;
+            let mut h = 0f32;
+            for &(icon, count) in grouped {
+                let multiplier = if count > 1 {
+                    format!("×{count}")
+                } else {
+                    String::new()
+                };
+                let item_w = size
+                    + if count > 1 {
+                        4. * inv + measure(&multiplier, count_size, true)
+                    } else {
+                        0.
+                    };
+                if x > 0. && x + item_w > limit {
+                    x = 0.;
+                    y += size + 10. * inv;
+                }
+                splay_tiles.push((icon, multiplier, x, y));
+                w = w.max(x + item_w);
+                h = y + size;
+                x += item_w + 14. * inv;
+            }
+            (w, h)
+        }
+    };
+
+    let w = text_w.max(visual_w) + 2. * pad_x;
+    let h = text_h + visual_gap + visual_h + 2. * pad_y;
     let bounds = vis;
     let pad = 6. * inv;
     let x = (anchor.x + 16. * inv).clamp(
@@ -3882,46 +4036,86 @@ fn draw_tooltip_box(
     };
     let r = Rect::new(x, y, w, h);
     draw_rectangle(r.x + 2. * inv, r.y + 3. * inv, r.w, r.h, pal().shadow);
-    boxed(r, 4. * inv, pal().strip, pal().accent);
+    boxed(r, 6. * inv, pal().paper, pal().accent);
     for (i, line) in rows.iter().enumerate() {
-        label(
-            line,
-            r.x + 10. * inv,
-            r.y + 20. * inv + i as f32 * line_h,
-            font,
-            pal().ink,
-        );
-    }
-    for (icon, multiplier, dx, dy) in tiles {
-        let x = r.x + dx + 10. * inv;
-        let y = r.y + dy + 6. * inv;
-        icon.draw(art, x, y, size);
+        let bold = title_style && i == 0;
+        let color = if bold { pal().accent } else { pal().ink };
         draw_str(
-            &multiplier,
-            x + size + 4. * inv,
-            y + 25. * inv,
-            count_size,
-            pal().ink,
-            true,
+            line,
+            r.x + pad_x,
+            r.y + pad_y + 14. * inv + i as f32 * line_h,
+            font,
+            color,
+            bold,
         );
     }
-    // The laurels, as the stack footers draw them: the highest counts in
-    // full, the rest in muted ink.
-    let y = r.y + rows.len() as f32 * line_h + 10. * inv;
-    for (i, bonus) in bonuses.iter().enumerate() {
-        let x = r.x + 10. * inv + i as f32 * 24. * inv;
-        art.tile(Key::Bonus, x, y, 20. * inv);
-        centered_title(
-            &bonus.to_string(),
-            x + 10. * inv,
-            y + 14.5 * inv,
-            9. * inv,
-            if i == 0 {
-                rgba(pal().enamel.disc_ink)
-            } else {
-                pal().muted
-            },
-        );
+    let vy = r.y + pad_y + text_h + visual_gap;
+    let draw_backs = |backs: &[(Set, u8)], y0: f32| -> f32 {
+        let (cols, _, bh) = backs_size(backs.len());
+        for (i, &(set, age)) in backs.iter().enumerate() {
+            let bx = r.x + pad_x + (i % cols) as f32 * (chip_w + chip_gap);
+            let by = y0 + (i / cols) as f32 * (chip_h + chip_gap);
+            back_chip(set, age, Rect::new(bx, by, chip_w, chip_h), false);
+        }
+        bh
+    };
+    match icons {
+        TooltipIcons::None => {}
+        TooltipIcons::Backs(backs) => {
+            draw_backs(backs, vy);
+        }
+        TooltipIcons::Score {
+            backs,
+            bonuses,
+            bonus_score,
+        } => {
+            let mut y = vy;
+            if !backs.is_empty() {
+                y += draw_backs(backs, y) + 6. * inv;
+            }
+            if !bonuses.is_empty() {
+                let cols = bonuses.len().min(8);
+                let b_rows = bonuses.len().div_ceil(cols);
+                for (i, &value) in bonuses.iter().enumerate() {
+                    let bx = r.x + pad_x + (i % cols) as f32 * (bonus_size + bonus_gap);
+                    let by = y + (i / cols) as f32 * (bonus_size + bonus_gap);
+                    BuriedIcon::Bonus(value).draw(art, bx, by, bonus_size);
+                }
+                let score_label = format!("+{bonus_score}");
+                if b_rows == 1 {
+                    let lx = r.x + pad_x + cols as f32 * (bonus_size + bonus_gap);
+                    heading(&score_label, lx, y + bonus_size * 0.68, font, pal().accent);
+                } else {
+                    let ly = y + b_rows as f32 * (bonus_size + bonus_gap) - bonus_gap + 14. * inv;
+                    heading(&score_label, r.x + pad_x, ly, font, pal().accent);
+                }
+            }
+        }
+        TooltipIcons::Achievements(tiles) => {
+            let cols = tiles.len().clamp(1, 4);
+            for (i, tile) in tiles.iter().enumerate() {
+                let tx = r.x + pad_x + (i % cols) as f32 * (ach_w + ach_gap);
+                let ty = vy + (i / cols) as f32 * (ach_h + ach_gap);
+                draw_mini_tile(art, tile, Rect::new(tx, ty, ach_w, ach_h), inv);
+            }
+        }
+        TooltipIcons::Splay(_) => {
+            let size = 34. * inv;
+            let count_size = 22. * inv;
+            for (icon, multiplier, dx, dy) in splay_tiles {
+                let x = r.x + pad_x + dx;
+                let y = vy + dy;
+                icon.draw(art, x, y, size);
+                draw_str(
+                    &multiplier,
+                    x + size + 4. * inv,
+                    y + 25. * inv,
+                    count_size,
+                    pal().ink,
+                    true,
+                );
+            }
+        }
     }
 }
 
@@ -6488,7 +6682,7 @@ mod tests {
         assert_eq!(view.pinned.as_ref().map(|p| p.id), Some(archery));
         assert!(view.safe.is_some());
 
-        // Unknown secret stays face-down even with tracking on.
+        // Unknown secret shows no redundant hover text.
         let mut view = View {
             safe: Some((0, anchor)),
             ..View::default()
@@ -6500,11 +6694,7 @@ mod tests {
         safe_popup(&mut game, &hover_unknown, &art, &mut view, false, W);
         assert_eq!(view.zoom, None);
         assert!(view.pinned.is_none());
-        assert!(
-            view.tooltip
-                .as_deref()
-                .is_some_and(|t| t.contains("Unknown secret"))
-        );
+        assert_eq!(view.tooltip, None);
 
         std::fs::remove_file(game.path.clone()).unwrap();
         gfx::end();
@@ -6610,5 +6800,190 @@ mod tests {
         assert!(!view.expanded);
 
         std::fs::remove_file(game.path.clone()).unwrap();
+    }
+
+    #[test]
+    fn portrait_score_popup_contains_cards_after_bonuses_wrap() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            echoes: true,
+            artifacts: true,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(614211)).unwrap();
+        let archery = by_code("B001").unwrap();
+        for (size, cards, bonuses) in [
+            (vec2(390., 844.), 13, 9),
+            (vec2(360., 680.), 4, 9),
+            (vec2(390., 844.), 13, 12),
+        ] {
+            game.view.players[0].score = vec![archery; cards];
+            game.view.players[0].bonuses = vec![4; bonuses];
+            let layout = Layout::new(size, game.view.supply.decks.len(), true);
+            let mut view = View {
+                popup: Some(Popup::Pile(0, Pile::Score)),
+                ..View::default()
+            };
+            ctx.begin_pass(Default::default());
+            gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+            popup_window(&game, &Input::blocked(), &art, &mut view, &layout);
+            gfx::end();
+            let r = view.popup_rect.unwrap();
+            assert!(r.w <= layout.popup.w && r.h <= layout.popup.h);
+            let output = ctx.end_pass();
+            let mut frames = 0;
+            for s in &output.shapes {
+                if let egui::Shape::Mesh(mesh) = &s.shape {
+                    let bounds = mesh.calc_bounds();
+                    assert!(
+                        r.contains(bounds.min.to_vec2()) && r.contains(bounds.max.to_vec2()),
+                        "sprite {bounds:?} outside {r:?}"
+                    );
+                    // Card frames are the only non-square sprites in this pile.
+                    if bounds.width() > bounds.height() + 1. {
+                        frames += 1;
+                    }
+                }
+            }
+            assert_eq!(frames, cards);
+            output.drop_without_applying_deltas();
+        }
+        std::fs::remove_file(&game.path).unwrap();
+    }
+
+    #[test]
+    fn score_popup_shows_visible_bonuses_and_hover_tooltips_drop_click_prompts() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            echoes: true,
+            figures: true,
+            artifacts: true,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(614210)).unwrap();
+        let archery = by_code("B001").unwrap();
+        game.view.players[0].bonuses = vec![5, 3, 1];
+        game.view.players[0].bonus_score = 7;
+        game.view.players[0].achievements = vec![
+            Held::Card(archery),
+            Held::Special(Special::Monument),
+            Held::Museum(1),
+        ];
+        game.view.players[0].decrees = vec![("War".into(), CardColor::Red)];
+
+        let layout = Layout::new(vec2(W, H), game.view.supply.decks.len(), true);
+        // Score popup renders both with empty score pile + bonuses and with cards + bonuses.
+        for score_cards in [Vec::new(), vec![archery]] {
+            game.view.players[0].score = score_cards;
+            let mut view = View {
+                popup: Some(Popup::Pile(0, Pile::Score)),
+                ..View::default()
+            };
+            popup_window(&game, &Input::blocked(), &art, &mut view, &layout);
+            let rect = view.popup_rect.unwrap();
+            assert!(rect.h > 160.);
+        }
+
+        // Hovering Achievements returns just "Achievements" and small versions of the popup tiles.
+        let (text, icons) = zone_tooltip(Zone::Achievements, &game, 0);
+        assert_eq!(text, "Achievements");
+        let TooltipIcons::Achievements(tiles) = icons else {
+            panic!("expected achievement tiles on hover");
+        };
+        assert_eq!(tiles.len(), 4);
+        draw_tooltip_box(
+            &art,
+            &text,
+            &TooltipIcons::Achievements(tiles),
+            vec2(W - 40., 120.),
+            Rect::new(0., 0., layout.size.x, layout.size.y),
+            1.,
+        );
+
+        // No zone or supply hover contains "Click to" filler text, and identical
+        // piles produce identical hover tooltips for both players.
+        let artifact = by_code("A001").unwrap();
+        for p in 0..2 {
+            game.view.players[p].hand = vec![archery];
+            game.view.players[p].score = vec![archery];
+            game.view.players[p].forecast = vec![archery];
+            game.view.players[p].bonuses = vec![5, 3, 1];
+            game.view.players[p].bonus_score = 7;
+            game.view.players[p].museums = vec![(1, artifact)];
+            game.view.players[p].achievements = vec![
+                Held::Card(archery),
+                Held::Special(Special::Monument),
+                Held::Museum(1),
+            ];
+            game.view.players[p].decrees = vec![("War".into(), CardColor::Red)];
+        }
+        assert!(game.view.players[0].hand_visible && !game.view.players[1].hand_visible);
+        assert!(game.view.players[0].score_visible && !game.view.players[1].score_visible);
+        assert!(game.view.players[0].forecast_visible && !game.view.players[1].forecast_visible);
+        for zone in Zone::shown(&game, 0) {
+            let (own_tip, own_icons) = zone_tooltip(zone, &game, 0);
+            let (opp_tip, opp_icons) = zone_tooltip(zone, &game, 1);
+            assert!(!own_tip.contains("Click"), "{zone:?}: {own_tip}");
+            assert_eq!(own_tip, opp_tip, "{zone:?}");
+            assert_eq!(
+                std::mem::discriminant(&own_icons),
+                std::mem::discriminant(&opp_icons),
+                "{zone:?}"
+            );
+            match (zone, &own_icons, &opp_icons) {
+                (
+                    Zone::Hand | Zone::Forecast | Zone::Museums,
+                    TooltipIcons::Backs(a),
+                    TooltipIcons::Backs(b),
+                ) => {
+                    assert_eq!(a, b, "{zone:?}");
+                    assert_eq!(a.len(), 1, "{zone:?}");
+                }
+                (
+                    Zone::Score,
+                    TooltipIcons::Score {
+                        backs: ab,
+                        bonuses: abon,
+                        bonus_score: ascore,
+                    },
+                    TooltipIcons::Score {
+                        backs: bb,
+                        bonuses: bbon,
+                        bonus_score: bscore,
+                    },
+                ) => {
+                    assert_eq!((ab, abon, ascore), (bb, bbon, bscore));
+                    assert_eq!(ab.len(), 1);
+                }
+                (
+                    Zone::Achievements,
+                    TooltipIcons::Achievements(a),
+                    TooltipIcons::Achievements(b),
+                ) => {
+                    assert_eq!(a.len(), b.len());
+                }
+                (Zone::Safe, TooltipIcons::None, TooltipIcons::None) => {}
+                _ => panic!("unexpected tooltip icons for {zone:?}"),
+            }
+        }
+        let (junk_tip, _) = junk_tooltip(&game);
+        assert!(!junk_tip.contains("Click"), "{junk_tip}");
+
+        std::fs::remove_file(game.path.clone()).unwrap();
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 }
