@@ -184,6 +184,35 @@ fn two_high_cards_start_a_subgame_on_the_shared_supply() {
 }
 
 #[test]
+fn subgame_preserves_unknown_locations_in_suspended_piles() {
+    let mut f = Fixture::default();
+    let (martian, _) = parents(&mut f);
+    programmed(&mut f, "AAA", Color::Red, 9, base_deck(9), Vec::new());
+    programmed(&mut f, "ZZZ", Color::Purple, 9, base_deck(9), Vec::new());
+    // A can place both 10s in B's hand. The 8s could be in either
+    // pile, and the two Safe positions are distinct locations.
+    for color in [Color::Green, Color::Blue] {
+        f.plain(color, 10, HAND_B, &[]);
+        f.plain(color, 7, Zone::Safe(B), &[]);
+    }
+    f.plain(Color::Green, 8, HAND_B, &[]);
+    f.plain(Color::Blue, 8, SCORE_B, &[]);
+    let mut game = f
+        .game(Expansions::ARTIFACTS.union(Expansions::UNSEEN))
+        .with_tracking()
+        .unwrap()
+        .with_subgames(true);
+    let unknown =
+        |game: &Game| [10, 8, 7].map(|age| game.tracker(A).unwrap().unknown_cards(Deck::base(age)));
+    let before = unknown(&game);
+    assert_eq!(before.each_ref().map(Vec::len), [0, 2, 2]);
+    dogma(&mut game, martian);
+    no_decisions(&mut game);
+    assert_eq!(game.subgame_depth(), 1);
+    assert_eq!(unknown(&game), before);
+}
+
+#[test]
 fn a_drawn_subgame_junks_everything_and_resumes_the_parent() {
     let mut f = Fixture::default();
     let (martian, [hand, score, green]) = parents(&mut f);

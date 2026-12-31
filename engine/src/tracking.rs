@@ -161,6 +161,9 @@ pub struct Tracker {
     /// all-different matching over its roster stays exact. Never sampled or
     /// refreshed; they keep the candidates they had when set aside.
     aside: Vec<Slot>,
+    /// Each suspended pile occupies its own range, even when several
+    /// ancestors have a pile with the same zone name.
+    aside_piles: Vec<(Zone, std::ops::Range<usize>)>,
     /// Identities an observer knows a retained pick excluded when selected.
     /// A pick has one printed back, so each mask uses that back's roster.
     /// Unlike slot membership, this survives shuffles and ambiguous moves.
@@ -182,6 +185,7 @@ impl PartialEq for Tracker {
             && self.rosters == other.rosters
             && self.slots == other.slots
             && self.aside == other.aside
+            && self.aside_piles == other.aside_piles
             && self.pick_exclusions == other.pick_exclusions
             && self.dirty == other.dirty
     }
@@ -221,6 +225,40 @@ impl Tracker {
             .collect()
     }
 
+    /// Cards with this printed back that still have multiple possible
+    /// locations, in roster order. Each deck or Safe position is a location,
+    /// but the order of cards within a hand or other unordered pile is not.
+    pub fn unknown_cards(&self, back: Deck) -> Vec<CardId> {
+        // Count support, never the position's actual occupants. Closure has
+        // already removed candidates incompatible with the other slots.
+        let mut seen = 0;
+        let mut multiple = 0;
+        let mut visit = |mask| {
+            multiple |= seen & mask;
+            seen |= mask;
+        };
+        let mut visit_pile = |zone, slots: &[Slot]| {
+            let masks = slots.iter().filter(|s| s.back == back).map(|s| s.mask);
+            if unordered(zone) {
+                visit(masks.fold(0, |acc, mask| acc | mask));
+            } else {
+                masks.for_each(&mut visit);
+            }
+        };
+        for (zone, slots) in zones().into_iter().zip(&self.slots) {
+            visit_pile(zone, slots);
+        }
+        for (zone, range) in &self.aside_piles {
+            visit_pile(*zone, &self.aside[range.clone()]);
+        }
+        self.roster(back)
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| multiple & (1 << i) != 0)
+            .map(|(_, &card)| card)
+            .collect()
+    }
+
     /// `belief` without materializing candidates: each slot's back and
     /// candidate mask over `roster(back)`, in `belief`'s order.
     pub(crate) fn belief_masks(&self, zone: Zone) -> Vec<(Deck, u16)> {
@@ -256,6 +294,7 @@ impl Tracker {
             rosters: Arc::new(rosters),
             slots: std::array::from_fn(|_| Vec::new()),
             aside: Vec::new(),
+            aside_piles: Vec::new(),
             pick_exclusions: [0; PICKS],
             dirty: (1 << BACKS) - 1,
             closed: false,
@@ -810,11 +849,15 @@ impl Tracker {
     /// merge, and a search at that moment is refused rather than misled.
     pub(crate) fn fork_for_subgame(&self, child: &Position) -> Result<Self, Error> {
         // Every physical card keeps a slot, so each back's all-different
-        // matching stays exact; the set-aside cards' slots just have no zone.
+        // matching stays exact. Keep pile boundaries for location queries.
         let mut tracker = self.clone();
         for zone in zones().into_iter().filter(|&zone| player_zone(zone)) {
             let slots = std::mem::take(&mut tracker.slots[zone_index(zone)]);
-            tracker.aside.extend(slots);
+            if !slots.is_empty() {
+                let start = tracker.aside.len();
+                tracker.aside.extend(slots);
+                tracker.aside_piles.push((zone, start..tracker.aside.len()));
+            }
         }
         tracker.clear_picks(u64::MAX);
         tracker.invalidate();

@@ -60,6 +60,9 @@ fn private_draw_public_reveal_known_return_and_shuffle() {
     );
     assert_eq!(beliefs(&game, A, Zone::Hand(A))[0].known(), Some(ids[4]));
     assert_eq!(beliefs(&game, B, Zone::Hand(A))[0].candidates, ids);
+    let unknown = |game: &Game, seat| game.tracker(seat).unwrap().unknown_cards(Deck::base(1));
+    assert_eq!(unknown(&game, A), &ids[..4]);
+    assert_eq!(unknown(&game, B), ids);
     run(
         &mut game,
         Operation::Reveal {
@@ -70,6 +73,7 @@ fn private_draw_public_reveal_known_return_and_shuffle() {
     assert_eq!(beliefs(&game, B, Zone::Hand(A))[0].known(), Some(ids[4]));
     move_card(&mut game, ids[4], Zone::Hand(A), deck, A);
     assert_eq!(beliefs(&game, B, deck)[0].known(), Some(ids[4]));
+    assert_eq!(unknown(&game, B), &ids[..4]);
     run(
         &mut game,
         Operation::Shuffle {
@@ -78,12 +82,27 @@ fn private_draw_public_reveal_known_return_and_shuffle() {
         A,
     );
     assert!(beliefs(&game, B, deck).iter().all(|s| s.candidates == ids));
+    assert_eq!(unknown(&game, B), ids);
     let clone = game.clone();
     assert_eq!(
         game.determinize(B, 7).unwrap(),
         game.determinize(B, 7).unwrap()
     );
     assert_eq!(game, clone, "sampling must not consume real RNG or history");
+}
+
+#[test]
+fn a_known_unordered_pile_is_one_location_but_safe_positions_are_distinct() {
+    let mut f = Fixture::default();
+    let mut secrets = vec![];
+    for color in [Color::Red, Color::Green] {
+        f.tech(color, 1, Zone::Hand(A), vec![]);
+        secrets.push(f.tech(color, 2, Zone::Safe(A), vec![]));
+    }
+    let game = tracked(f, Expansions::UNSEEN);
+    let observer = game.tracker(B).unwrap();
+    assert!(observer.unknown_cards(Deck::base(1)).is_empty());
+    assert_eq!(observer.unknown_cards(Deck::base(2)), secrets);
 }
 
 #[test]
