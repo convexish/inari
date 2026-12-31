@@ -291,11 +291,12 @@ fn junking_a_flag_or_fountain_city_from_your_hand_claims_glory_or_victory() {
         let mut f = Fixture::default();
         let card = f.card(code, Zone::Hand(A));
         let mut game = Game::new(f.position(), cities()).unwrap();
-        run(
+        let (_, events) = run(
             &mut game,
             junk(card, Zone::Hand(A), LogicalZone::Hand(A)),
             A,
         );
+        assert_eq!(revealed(&events), [card]);
         assert_eq!(
             game.position().special_location(special),
             SpecialLocation::Owned(A)
@@ -347,6 +348,7 @@ fn an_owned_token_is_not_claimed_again() {
         junk(card, Zone::Hand(A), LogicalZone::Hand(A)),
         A,
     );
+    assert!(revealed(&events).is_empty());
     assert!(matches!(status, Status::Complete(_)));
     assert!(
         !events

@@ -354,7 +354,7 @@ fn vermeer_scores_a_color_present_on_the_board() {
 }
 
 #[test]
-fn glory_reveals_a_city_junked_from_hand() {
+fn glory_reveals_a_flag_city_junked_from_hand() {
     let mut f = Fixture::default();
     let junker = f.tech(
         Color::Red,
@@ -362,7 +362,7 @@ fn glory_reveals_a_city_junked_from_hand() {
         Zone::Board(A, Color::Red),
         vec![build::verb(Verb::Junk, build::HAND).to(Destination::Junk)],
     );
-    let city = f.add(Card::from_code("C001").unwrap(), Zone::Hand(A));
+    let city = f.add(Card::from_code("C046").unwrap(), Zone::Hand(A));
     let mut game = Game::new(f.position(), Expansions::CITIES).unwrap();
     effect(&mut game, junker, 0, A, A);
     let mut events = Vec::new();

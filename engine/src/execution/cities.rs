@@ -140,7 +140,7 @@ impl Game {
             self.when_melded(request, context, outcome.inner)
         };
         let city = self.city_consequence(request, context, outcome.inner);
-        let proof = self.city_junk_proof(request, context, outcome.inner);
+        let proof = self.city_junk_proof(request, city);
         if melded.is_none() && city.is_none() && proof.is_none() && pipeline.is_none() {
             self.complete(outcome.returned());
         } else {
@@ -170,18 +170,15 @@ impl Game {
         }
     }
 
-    /// The junk is face down, so a City junked from hand while Glory or
-    /// Victory is available is revealed: its Flag or Fountain (or neither)
-    /// decides the claim.
+    /// Only an available Glory or Victory claim needs a face-up proof.
     fn city_junk_proof(
         &self,
         request: Operation,
-        context: Context,
-        outcome: OperationOutcome,
+        consequence: Option<(Operation, Context)>,
     ) -> Option<Target> {
-        if !self.position.expansions().cities() || outcome.disposition != Disposition::Performed {
+        let (Operation::ClaimSpecial { special, .. }, _) = consequence? else {
             return None;
-        }
+        };
         let Operation::Move {
             verb: Verb::Junk,
             target,
@@ -190,17 +187,7 @@ impl Game {
         else {
             return None;
         };
-        let player = context.executor;
-        if target.physical != Zone::Hand(player) && target.logical != LogicalZone::Hand(player) {
-            return None;
-        }
-        if self.position.card(target.card).set != CardSet::Cities
-            || [Special::Glory, Special::Victory]
-                .into_iter()
-                .all(|special| {
-                    self.position.special_location(special) != SpecialLocation::Available
-                })
-        {
+        if self.position.special_location(special) != SpecialLocation::Available {
             return None;
         }
         let physical = self.position.locate(target.card)?;
