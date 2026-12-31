@@ -226,7 +226,8 @@ impl Layout {
 
     pub fn mobile_summary(&self, own: bool) -> Rect {
         if self.mobile_landscape() {
-            let w = (self.size.x * 0.29).max(348.);
+            // Leave six 44-unit zone columns plus the summary's side padding.
+            let w = (self.size.x * 0.20).max(6. * 44. + 8.);
             let y = if own { self.own_y } else { self.opp_y };
             Rect::new(self.size.x - MAIN_X - w, y, w, self.own_y - self.opp_y - 7.)
         } else {
@@ -520,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn landscape_phone_gives_six_board_cards_room_beside_the_summary() {
+        // Playable area after the phone's landscape safe insets.
+        let size = vec2(1189., 503.);
+        let layout = Layout::new(size, 6);
+        let scale = size.x / layout.size.x;
+        for own in [false, true] {
+            let summary = layout.mobile_summary(own);
+            let card = layout.board_rect(true, 0, summary.y);
+            assert!(card.w * scale >= 147.);
+            assert!(card.bottom() + 24. <= summary.bottom());
+            assert!(layout.board_rect(true, 5, summary.y).right() < summary.x);
+        }
+    }
+
+    #[test]
     fn landscape_boards_keep_one_row_beside_their_summaries_as_the_hand_grows() {
         for size in [
             vec2(568., 320.),
@@ -538,14 +554,14 @@ mod tests {
                 for own in [false, true] {
                     let summary = l.mobile_summary(own);
                     assert!(summary.bottom() < if own { l.hand.y } else { l.own_y });
-                    assert!(summary.w >= 348. && summary.h >= 126.);
+                    assert!((summary.w - 8.) / 6. >= 44. && summary.h >= 126.);
                     for artifacts in [false, true] {
                         let last = if artifacts { 5 } else { 4 };
                         let first = l.board_rect(artifacts, 0, summary.y);
                         assert!(first.y >= summary.y);
                         if size == vec2(844., 390.) {
                             assert!(
-                                first.w * size.x / l.size.x >= if artifacts { 88. } else { 108. }
+                                first.w * size.x / l.size.x >= if artifacts { 101. } else { 123. }
                             );
                         }
                         for i in 0..=last {
