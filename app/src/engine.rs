@@ -1623,7 +1623,10 @@ fn turn_header(depth: usize, level: &Level, viewer: usize, two_player: bool) -> 
 }
 
 fn log_entries(m: &Match, viewer: usize, two_player: bool) -> Vec<Entry> {
-    let mut out = vec![Entry::Header("Setup".into(), false)];
+    let mut out = vec![
+        Entry::Header("Setup".into(), false),
+        Entry::Line(0, vec![text(format!("Seed {}", m.record().seed))], 1),
+    ];
     let mut events = m.events().iter().peekable();
     // Headers follow the engine's turn starts, so a turn's start procedure
     // (an Artifacts showcase) sits under its own turn. A subgame keeps its

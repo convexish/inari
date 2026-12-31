@@ -483,7 +483,8 @@ fn assert_private_log(
     let mut movements = movements.iter();
     let mut physical = initial.clone();
     let mut events = m.events().iter().peekable();
-    let mut allowed = Vec::<BTreeSet<FaceId>>::new();
+    // Setup starts with the game seed, which names no cards.
+    let mut allowed = vec![BTreeSet::new()];
     let mut shown = BTreeMap::<CardId, Zone>::new();
     for tag in 0..=m.record().steps.len() {
         if let Some(Step::Action(a)) = tag.checked_sub(1).and_then(|i| m.record().steps.get(i)) {
@@ -2025,6 +2026,11 @@ fn log_turn_headers_gaps_and_folding_follow_regular_actions_not_decisions() {
             })
             .collect();
         assert_eq!(headers[0], ("Setup", false));
+        assert_eq!(
+            v.log[1],
+            Entry::Line(0, vec![text("Seed 42")], 1),
+            "setup should log the game seed"
+        );
         assert_eq!(
             headers.last().unwrap().0,
             format!("Turn {turn}: {}", if turn % 2 == 1 { "You" } else { "AI" })
