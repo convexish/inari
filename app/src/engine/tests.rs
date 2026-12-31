@@ -2777,3 +2777,67 @@ fn meld_buttons_follow_the_hand_and_keep_native_action_indices() {
     }
     assert!(reordered);
 }
+
+#[test]
+fn dentures_logs_scoring_mathematics_unless_shen_kuo_replaces_it() {
+    let player = Player::One;
+    let blue = Zone::Board(player, n::Color::Blue);
+    for shen_kuo in [false, true] {
+        let mut cards = vec!["E058", "B023", "B062"];
+        let mut placements = vec![
+            (CardId(0), Zone::Board(player, n::Color::Yellow)),
+            (CardId(1), blue),
+            (CardId(2), Zone::Deck(n::Deck::base(6))),
+        ];
+        if shen_kuo {
+            cards.push("F030");
+            placements.push((CardId(3), Zone::Board(player, n::Color::Green)));
+        }
+        let cards = cards
+            .into_iter()
+            .map(|code| n::Card::from_code(code).unwrap())
+            .collect();
+        let mut game = Game::new(
+            n::Position::new(cards, &placements, player).unwrap(),
+            n::Expansions::ECHOES.union(n::Expansions::FIGURES),
+        )
+        .unwrap()
+        .with_narration();
+        game.take_action(
+            Action::Dogma {
+                card: CardId(0),
+                auspice: false,
+            },
+            n::ActionKind::Regular,
+        )
+        .unwrap();
+        let mut events = Vec::new();
+        let status = game.advance(4096, &mut events).unwrap();
+        let lines: Vec<_> = events
+            .iter()
+            .map(|event| plain(&sentence(&game, event, 0), 0, false))
+            .collect();
+        assert!(matches!(status, n::Status::Complete(_)));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("score Mathematics"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        if shen_kuo {
+            assert_eq!(game.position().top(player, n::Color::Blue), Some(CardId(1)));
+            assert_eq!(
+                game.position().splay(player, n::Color::Blue),
+                n::Splay::Right
+            );
+        }
+        assert_eq!(
+            lines
+                .iter()
+                .any(|line| line == "You score Mathematics [2] from your board"),
+            !shen_kuo
+        );
+    }
+}

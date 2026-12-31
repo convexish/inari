@@ -339,3 +339,65 @@ fn dentures_keeps_the_last_original_tuck_when_a_later_copy_is_replaced() {
     assert_eq!(game.position().top(A, Color::Yellow), Some(dentures));
     assert!(game.position().check_conservation());
 }
+
+#[test]
+fn dentures_repeats_until_the_latest_color_has_a_nonbottom_card() {
+    let mut layout = Layout::default();
+    let yellow = layout.add(card("B018"), Zone::Board(A, Color::Yellow));
+    let source = layout.add(card("E058"), Zone::Board(A, Color::Yellow));
+    // Dentures is the unique highest top card until the first tuck.
+    let last = layout.add(card("B058"), Zone::Deck(Deck::base(6)));
+    let second = layout.add(card("B062"), Zone::Deck(Deck::base(6)));
+    let first = layout.add(
+        card("E057"),
+        Zone::Deck(Deck {
+            set: CardSet::Echoes,
+            age: 6,
+        }),
+    );
+
+    let (game, won) = dogma(layout, Expansions::ECHOES, source, |_| 0);
+    assert!(!won);
+    let position = game.position();
+    assert_eq!(position.cards(Zone::Score(A)), [source, yellow]);
+    assert_eq!(position.cards(Zone::Board(A, Color::Yellow)), [last]);
+    assert_eq!(position.cards(Zone::Board(A, Color::Blue)), [second]);
+    assert_eq!(position.cards(Zone::Board(A, Color::Red)), [first]);
+    assert_eq!(position.score(A), 8);
+}
+
+#[test]
+fn dentures_scores_lone_mathematics_after_a_blue_tuck() {
+    for code in ["B062", "B063", "E062", "E063"] {
+        let mut layout = Layout::default();
+        let math = layout.add(card("B023"), Zone::Board(A, Color::Blue));
+        let source = layout.add(card("E058"), Zone::Board(A, Color::Yellow));
+        let blue = card(code);
+        let deck = Deck {
+            set: blue.set,
+            age: 6,
+        };
+        if blue.set == CardSet::Echoes {
+            deck_card(&mut layout, CardSet::Base, Color::Red, 6);
+        }
+        let tucked = layout.add(blue, Zone::Deck(deck));
+        let expansions = Expansions::ECHOES;
+        let mut game = Game::new(layout.position(expansions), expansions)
+            .unwrap()
+            .with_narration();
+        game.take_action(
+            Action::Dogma {
+                card: source,
+                auspice: false,
+            },
+            ActionKind::Regular,
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        let position = game.position();
+        assert_eq!(position.cards(Zone::Score(A)), [math], "{code}");
+        assert_eq!(position.cards(Zone::Board(A, Color::Blue)), [tucked]);
+        assert_eq!(position.score(A), 2);
+        assert!(events.iter().any(|event| matches!(event, Event::Moved(m) if m.card == math && m.verb == Some(Verb::Score) && m.public)));
+    }
+}

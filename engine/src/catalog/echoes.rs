@@ -2272,11 +2272,14 @@ const WATERMILL: Programs = Programs {
     ],
 };
 
-/// Dentures' remembered color, evaluated from the last original tuck this action.
-const DENTURES_PILE: Selector = Board(
-    Executor,
-    ColorSet::Of(Reg::Slot(ECHOED)),
-    BoardRegion::BelowTop(0),
+// Recheck the live top after each score, excluding the bottom card.
+const DENTURES_TOP: Selector = filtered(
+    &Board(Executor, ColorSet::Of(Reg::Slot(ECHOED)), BoardRegion::Top),
+    &[Has(Test::CardsOfColorOnBoard(
+        Executor,
+        Cmp::AtLeast,
+        Const(2),
+    ))],
 );
 // Echo: Draw and tuck a [6]. / Score your top two non-bottom cards of the
 // color of the last card you tucked due to Dentures. If there are none to
@@ -2288,17 +2291,12 @@ const DENTURES: Programs = Programs {
         (
             N,
             &[
-                if_(&Compare(Count(&DENTURES_PILE), Cmp::AtMost, Const(1)), 3),
+                if_(&Compare(Count(&DENTURES_TOP), Cmp::Equal, Const(0)), 3),
                 draw(6),
                 tuck(LAST).add(ECHOED),
                 REPEAT,
-                for_each(Domain::Times(Const(2)), Order::Printed, None, 2),
-                if_(&Compare(Count(&DENTURES_PILE), Cmp::AtLeast, Const(2)), 1),
-                score(Board(
-                    Executor,
-                    ColorSet::Of(Reg::Slot(ECHOED)),
-                    BoardRegion::Top,
-                )),
+                // One batch prevents retrying a card whose score was replaced.
+                score(DENTURES_TOP).exactly(Const(2)),
             ],
         ),
         (N, &[splay(&[Blue], Splay::Right)]),
