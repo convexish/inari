@@ -1303,7 +1303,7 @@ fn log_panel(
 
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. Tap a highlighted stack to splay it. If only one splay is available, you can also use the button beside Decline. All moves (M) opens the full list. Decisions that need more options open it automatically. Keys 1–9 select numbered moves. Close the list or press Esc to study the board.\n\nClick a glowing supply achievement to claim it, or click the trophy to see available achievements. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Click the game log to open it in a pop-up and copy it to the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nYou can turn on hints and card tracking in Setup. Card tracking shows every uniquely known face-down card — in decks, opponent private piles, achievements, the junk and Safes. Tap a deck to see its draw order and cards whose locations you cannot pin down. Card reference shows every card of that set and age. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. Tap a highlighted stack to splay it. If only one splay is available, you can also use the button beside Decline. All moves (M) opens the full list. Decisions that need more options open it automatically. Keys 1–9 select numbered moves. Close the list or press Esc to study the board.\n\nClick a glowing supply achievement to claim it, or click the trophy to see available achievements. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Click the game log to open it in a pop-up and copy it to the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. Choose a set above the decks to see its counts. Special opens the special achievements, Museums and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nYou can turn on hints and card tracking in Setup. Card tracking shows every uniquely known face-down card — in decks, opponent private piles, achievements, the junk and Safes. Tap a deck to see its draw order and cards whose locations you cannot pin down. Card reference shows every card of that set and age. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = log_size(r.w) + 1.;
     let all = lines(&text, r.w - 36., size);
@@ -3304,6 +3304,40 @@ impl TrackingPanel {
     }
 }
 
+const MUSEUM_SUMMARY: &str = "Museum\nWhen the last available Museum is filled, return all stored Artifacts; the sole player with the most Museums claims one as an achievement.";
+
+fn specials_popup(game: &Game) -> (Vec<Tile>, String) {
+    let supply = &game.view.supply;
+    let museums = if game.view.artifacts {
+        supply.museums_available
+    } else {
+        0
+    };
+    let tiles = supply
+        .specials
+        .iter()
+        .flatten()
+        .map(|&sp| {
+            Tile::Token(
+                set_glyph(special_set(sp)).unwrap_or(Glyph::Achievement),
+                title_case(sp.name()),
+                Some(special_summary(sp)),
+            )
+        })
+        .chain(
+            (0..museums)
+                .map(|_| Tile::Token(Glyph::Museum, "Museum".into(), Some(MUSEUM_SUMMARY.into()))),
+        )
+        .chain(
+            supply
+                .decrees
+                .iter()
+                .map(|(d, color)| Tile::Decree(d.clone(), *color)),
+        )
+        .collect();
+    (tiles, "Special Achievements".into())
+}
+
 fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
     let area = layout.popup;
     let Some(popup) = view.popup else {
@@ -3396,32 +3430,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
             (tiles, Vec::new(), title)
         }
         Popup::Specials => {
-            let supply = &game.view.supply;
-            let tiles = supply
-                .specials
-                .iter()
-                .flatten()
-                .map(|&sp| {
-                    Tile::Token(
-                        set_glyph(special_set(sp)).unwrap_or(Glyph::Achievement),
-                        title_case(sp.name()),
-                        Some(special_summary(sp)),
-                    )
-                })
-                .chain(
-                    supply
-                        .decrees
-                        .iter()
-                        .map(|(d, color)| Tile::Decree(d.clone(), *color)),
-                )
-                .collect();
-            let mut title = "Specials".to_owned();
-            if game.view.figures {
-                title += " & decrees";
-            }
-            if game.view.artifacts {
-                title += &format!(" · {} Museums", supply.museums_available);
-            }
+            let (tiles, title) = specials_popup(game);
             (tiles, Vec::new(), title)
         }
         Popup::Junk => {
@@ -3522,7 +3531,15 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
     let grid = if popup == Popup::Specials {
         // Names need more horizontal space than playing cards. Lay the
         // tokens out as rows with the set emblem beside each label.
-        let cols = if card_room.y < 500. { 3 } else { 2 };
+        let cols = if card_room.x >= 900. && (card_room.y / n.div_ceil(3) as f32 - gap_y) < 32. {
+            4
+        } else if card_room.y < 500.
+            || (card_room.x >= 600. && (card_room.y / n.div_ceil(2) as f32 - gap_y) < 38.)
+        {
+            3
+        } else {
+            2
+        };
         let rows = n.div_ceil(cols);
         PopupGrid {
             cols,
@@ -6531,6 +6548,7 @@ mod tests {
             for popup in [
                 Popup::AvailableAchievements,
                 Popup::Achievements(0),
+                Popup::Specials,
                 Popup::Junk,
             ] {
                 let mut view = View {
@@ -6542,6 +6560,32 @@ mod tests {
                 assert!(view.popup_rect.is_some());
             }
         }
+
+        let (base_tiles, base_title) = specials_popup(&game);
+        assert_eq!(base_title, "Special Achievements");
+        assert!(
+            !base_tiles
+                .iter()
+                .any(|t| matches!(t, Tile::Token(Glyph::Museum, ..)))
+        );
+
+        let artifacts_settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            artifacts: true,
+            figures: true,
+            ..Settings::default()
+        };
+        let artifacts_game = Game::open(&artifacts_settings, false, Some(614202)).unwrap();
+        let (art_tiles, art_title) = specials_popup(&artifacts_game);
+        assert_eq!(art_title, "Special Achievements");
+        let museum_count = art_tiles
+            .iter()
+            .filter(|t| matches!(t, Tile::Token(Glyph::Museum, name, _) if name == "Museum"))
+            .count();
+        assert_eq!(museum_count, artifacts_game.view.supply.museums_available);
+        assert_eq!(museum_count, 5);
+        std::fs::remove_file(artifacts_game.path.clone()).unwrap();
 
         std::fs::remove_file(game.path.clone()).unwrap();
         gfx::end();

@@ -226,7 +226,7 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
         24.,
         pal().accent,
     );
-    let more = Rect::new(r.right() - 156., y, 88., 35.);
+    let more = Rect::new(r.right() - 148., y, 80., 35.);
     let junk = Rect::new(more.right() + 4., y, 58., 35.);
     let available = &supply.achievements;
     if achieve_hover {
@@ -245,7 +245,7 @@ pub(super) fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, lay
         let tile = Rect::new(x + 1., y + 1., step - 2., 32.);
         achievement_chip(game, input, view, claim, tile, step);
     }
-    if input.button("Specials", more, true, Style::Secondary) {
+    if input.button("Special", more, true, Style::Secondary) {
         view.popup = Some(Popup::Specials);
     }
     let junk_count = supply.junk.len() + supply.junk_specials.len();
