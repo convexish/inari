@@ -154,7 +154,8 @@ fn seeded_snapshots_match_native_piles_options_counts_and_clock() {
                                             });
                                         assert_eq!(
                                             d.direct_only,
-                                            matches!(m.prompt(), Prompt::Turn { .. }) && direct
+                                            (step < 2 || matches!(m.prompt(), Prompt::Turn { .. }))
+                                                && direct
                                         );
                                     }
                                     assert!(

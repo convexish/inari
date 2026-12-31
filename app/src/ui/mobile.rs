@@ -492,6 +492,8 @@ pub(super) fn action_bar(game: &mut Game, input: &Input, view: &mut View, area: 
     }
     let text = if let Some(i) = hint {
         plain(&choice.options[i].segs, game.human, game.two_player)
+    } else if game.steps() < 2 {
+        "Tap a card to meld".into()
     } else if choice.direct_only {
         if game
             .view
@@ -752,7 +754,7 @@ mod tests {
             };
             let mut view = View::default();
             auto_popup(&game, &mut view, true);
-            view.choice_open = false;
+            assert!(!view.choice_open);
             let mut menu = false;
             let open = vec2(size.x - 229., 21.);
             let close = vec2(
@@ -788,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn decisions_open_once_then_give_way_to_draw_and_card_taps() {
+    fn opening_melds_use_hand_taps_then_allow_draw() {
         let settings = Settings {
             two_player: true,
             random_expansions: false,
@@ -796,13 +798,16 @@ mod tests {
         };
         let mut game = Game::open(&settings, false, Some(554683)).unwrap();
         let mut view = View::default();
-        for _ in 0..2 {
-            auto_popup(&game, &mut view, true);
-            assert!(view.choice_open);
-            view.choice_open = false;
+        for step in 0..2 {
             auto_popup(&game, &mut view, true);
             assert!(!view.choice_open);
-            play_option(&mut game, &mut view, 0);
+            let choice = game.view.decision.as_ref().unwrap();
+            assert!(choice.direct_only);
+            let hand = &game.view.players[game.human].hand;
+            view.clicked_card = Some(hand[step]);
+            let index = clicked_option(choice, &mut view).unwrap();
+            play_option(&mut game, &mut view, index);
+            assert_eq!(game.steps(), step + 1);
         }
         auto_popup(&game, &mut view, true);
         assert!(!view.choice_open);

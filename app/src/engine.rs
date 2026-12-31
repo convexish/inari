@@ -1002,12 +1002,12 @@ fn decision(m: &Match, viewer: usize) -> Option<DecisionView> {
                 options: actions.iter().map(|&a| options.action(a, *p)).collect(),
             })
         }
-        Prompt::Decision(d) => Some(effect_decision(
-            m.game(),
-            d,
-            viewer,
-            &revealed_this_action(m),
-        )),
+        Prompt::Decision(d) => {
+            let mut choice = effect_decision(m.game(), d, viewer, &revealed_this_action(m));
+            // The first two steps are the players' opening melds from hand.
+            choice.direct_only = m.record().steps.len() < 2 && index(d.player) == viewer;
+            Some(choice)
+        }
         Prompt::Over(_) => None,
     }
 }
