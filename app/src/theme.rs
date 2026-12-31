@@ -64,15 +64,13 @@ impl<'de> Deserialize<'de> for Theme {
     }
 }
 
-/// One set's card back and the inks that go with it.
+/// One set's card back and the ink printed on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetPaint {
     /// The back's fill.
     pub back: Color,
     /// The age, name and emblem printed on the back.
     pub on_back: Color,
-    /// The set's deck counts and emblems on panels.
-    pub ink: Color,
 }
 
 /// Fill, edge and text of one control state.
@@ -113,8 +111,6 @@ pub struct Palette {
     pub accent: Color,
     /// Zero counts.
     pub dim: Color,
-    /// Special achievement names on their chips.
-    pub chip_ink: Color,
     pub error: Color,
     pub you: Color,
     pub rival: Color,
@@ -198,32 +194,21 @@ impl Palette {
 }
 
 /// Card backs follow the printed sets: Base tan with brown printing, Echoes blue,
-/// Figures green, Cities red, Artifacts purple and Unseen gray. Every theme shares
-/// them; only the panel inks change between dark and light tables.
-const fn set_paint(back: u32, on_back: u32, ink: u32) -> SetPaint {
+/// Figures green, Cities red, Artifacts purple and Unseen gray. Every theme shares them.
+const fn set_paint(back: u32, on_back: u32) -> SetPaint {
     SetPaint {
         back: c(back),
         on_back: c(on_back),
-        ink: c(ink),
     }
 }
 
-const DARK_SETS: [SetPaint; 6] = [
-    set_paint(0xcbb187, 0x3a2413, 0xd8c08f),
-    set_paint(0x3567b3, 0xf5f7fb, 0x86b2f0),
-    set_paint(0x2e7a3a, 0xf3f8f2, 0x74cf7f),
-    set_paint(0xb0262c, 0xfbf1f1, 0xf2858b),
-    set_paint(0x702894, 0xf7effb, 0xc99ce6),
-    set_paint(0x5b606b, 0xf2f3f5, 0xb9bec8),
-];
-
-const LIGHT_SETS: [SetPaint; 6] = [
-    set_paint(0xcbb187, 0x3a2413, 0x6b4a26),
-    set_paint(0x3567b3, 0xf5f7fb, 0x2c5ea8),
-    set_paint(0x2e7a3a, 0xf3f8f2, 0x1f6a2d),
-    set_paint(0xb0262c, 0xfbf1f1, 0xa41c20),
-    set_paint(0x702894, 0xf7effb, 0x6c2590),
-    set_paint(0x5b606b, 0xf2f3f5, 0x4f5561),
+const SETS: [SetPaint; 6] = [
+    set_paint(0xcbb187, 0x3a2413),
+    set_paint(0x3567b3, 0xf5f7fb),
+    set_paint(0x2e7a3a, 0xf3f8f2),
+    set_paint(0xb0262c, 0xfbf1f1),
+    set_paint(0x702894, 0xf7effb),
+    set_paint(0x5b606b, 0xf2f3f5),
 ];
 
 const fn c(rgb: u32) -> Color {
@@ -273,7 +258,6 @@ static CLOISONNE: Palette = Palette {
     label: c(0xb9a77c),
     accent: c(0xe2bd5c),
     dim: c(0x5a564e),
-    chip_ink: c(0xc9bea5),
     error: c(0xee7a72),
     you: c(0x7fa7ee),
     rival: c(0xee7a72),
@@ -303,7 +287,7 @@ static CLOISONNE: Palette = Palette {
     card_ink: c(0x2a2117),
     demand: c(0x8a1b27),
     peek_edge: c(0xb8934a),
-    sets: DARK_SETS,
+    sets: SETS,
     back_edge: ca(0xc9a34a, 0.9),
     enamel: Enamel {
         red: RED,
@@ -355,7 +339,6 @@ static PORCELAIN: Palette = Palette {
     label: c(0x2a4b8f),
     accent: c(0x1d4597),
     dim: c(0xa7afc0),
-    chip_ink: c(0x2a4b8f),
     error: c(0xb3261e),
     you: c(0x1d55c4),
     rival: c(0xb8302a),
@@ -385,7 +368,7 @@ static PORCELAIN: Palette = Palette {
     card_ink: c(0x1b1e29),
     demand: c(0x8a1b27),
     peek_edge: c(0x98a3b6),
-    sets: LIGHT_SETS,
+    sets: SETS,
     back_edge: ca(0x98a3b6, 0.95),
     enamel: Enamel {
         red: RED,
@@ -441,7 +424,6 @@ static WASHI: Palette = Palette {
     label: c(0x6e4630),
     accent: c(0x74452a),
     dim: c(0xb8ae9f),
-    chip_ink: c(0x6e4630),
     error: c(0xa8322a),
     you: c(0x22508f),
     rival: c(0xa8322a),
@@ -471,7 +453,7 @@ static WASHI: Palette = Palette {
     card_ink: c(0x231c16),
     demand: c(0x9a2216),
     peek_edge: c(0x2b241f),
-    sets: LIGHT_SETS,
+    sets: SETS,
     back_edge: ca(0x2b241f, 0.9),
     enamel: Enamel {
         // Traditional Japanese pigments, each keeping its colour's hue.
@@ -524,7 +506,6 @@ static LAPIS: Palette = Palette {
     label: c(0xd9bd74),
     accent: c(0xefc65f),
     dim: c(0x56618a),
-    chip_ink: c(0xcfc6ad),
     error: c(0xff9584),
     you: c(0x9ec3ff),
     rival: c(0xff9584),
@@ -554,7 +535,7 @@ static LAPIS: Palette = Palette {
     card_ink: c(0x2a2117),
     demand: c(0x8a1b27),
     peek_edge: c(0xc9a24e),
-    sets: DARK_SETS,
+    sets: SETS,
     back_edge: ca(0xe2be64, 0.9),
     enamel: Enamel {
         red: RED,
@@ -631,7 +612,6 @@ mod tests {
                 ("secondary text", p.muted, p.paper),
                 ("labels", p.label, p.paper),
                 ("accent", p.accent, p.paper),
-                ("chip names", p.chip_ink, p.strip),
                 ("you", p.you, p.paper),
                 ("rival", p.rival, p.paper),
                 ("errors", p.error, p.paper),
@@ -652,7 +632,6 @@ mod tests {
             ];
             for set in p.sets {
                 text.push(("printing on card backs", set.on_back, set.back));
-                text.push(("deck counts", set.ink, p.paper));
             }
             for color in COLORS {
                 text.push(("colour names", p.hue(color), p.paper));

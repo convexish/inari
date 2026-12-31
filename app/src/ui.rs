@@ -28,7 +28,7 @@ use super::session::{Game, Hint, Options, Settings, fresh_seed, parse_optional_s
 use super::sprites::{self, Glyph, Pixmap};
 use super::strength;
 use super::table::{
-    Claimable, DecisionView, DeckKnowledge, DeckRow, Entry, Held, Outcome, Pile, Seg, StackView,
+    Claimable, DecisionView, DeckKnowledge, Entry, Held, Outcome, Pile, Seg, StackView,
     TrackedCard, TrackedPile, decree_text, name, plain, title_case,
 };
 use super::theme::{Control, Palette, Theme, rgba};
@@ -38,6 +38,7 @@ fn pal() -> &'static Palette {
     THEME.get().palette()
 }
 
+mod actions;
 mod layout;
 mod mobile;
 use layout::{HandGrid, Layout};
@@ -45,9 +46,8 @@ use layout::{HandGrid, Layout};
 const MAIN_X: f32 = 10.;
 const CARD_W: f32 = 210.;
 const CARD_H: f32 = 150.;
-const OPP_Y: f32 = 52.;
+const OPP_Y: f32 = 48.;
 const STRIP_GAP: f32 = 10.;
-const HAND_GAP: f32 = 8.;
 
 thread_local! {
     /// Physical pixels per layout unit: sprites are rasterized at this density.
@@ -791,7 +791,7 @@ struct View {
     highlight: Option<FaceId>,
     suggested_card: Option<FaceId>,
     clicked_card: Option<FaceId>,
-    /// A clicked card with several options: the choice bar shows only those.
+    /// A clicked card with several options: the move list shows only those.
     card_options: Option<FaceId>,
     /// Card opened full size by a right click; the next click closes it.
     pinned: Option<PinnedCard>,
@@ -812,8 +812,8 @@ struct View {
     /// dragged: the choice panel beneath must not take that pointer.
     popup_rect: Option<Rect>,
     popup_dragged: bool,
-    /// The step and layout whose initial popup has already been handled.
-    auto_popup: Option<(usize, bool)>,
+    /// The step whose initial popup has already been handled.
+    auto_popup: Option<usize>,
     choice_open: bool,
     /// First visible hand row.
     hand_scroll: usize,
@@ -834,6 +834,8 @@ struct View {
     /// While the log's scrollbar is dragged: where on the thumb it was grabbed.
     log_drag: Option<f32>,
     help_scroll: f32,
+    /// While the help scrollbar is dragged: where on the thumb it was grabbed.
+    help_drag: Option<f32>,
     log: Option<LogCache>,
 }
 
@@ -852,12 +854,11 @@ enum Popup {
     /// cards when enabled, else backs.
     Junk,
     Specials,
-    /// Reference catalogue, or the remaining cards in draw order and unlocated
-    /// cards with this back.
+    /// Tracking and the full card reference for a printed back.
     Deck(Set, u8),
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DeckTab {
     #[default]
     Tracking,
@@ -1008,7 +1009,7 @@ fn draw_piece(
             let r = Rect::new(x + 2., top, size + 2., h);
             back_chip(*set, *age, r, selectable);
             if r.contains(input.mouse) {
-                view.tooltip = Some(format!("A hidden {} {age} card", set.name()));
+                view.tooltip = Some(format!("{} {age}", set.name()));
             }
         }
         Piece::Icon(icon) => {
@@ -1078,19 +1079,26 @@ fn log_size(width: f32) -> f32 {
     (width / 40.).clamp(if width >= 490. { 17. } else { 14. }, 24.)
 }
 
+fn log_panel_size(width: f32, compact_inline: bool) -> f32 {
+    if compact_inline && width <= 720. {
+        (width / 40.).clamp(14., 15.5)
+    } else {
+        log_size(width)
+    }
+}
+
 enum Row {
     Header(String, bool),
     Items(f32, Vec<(f32, Piece)>),
 }
 struct LogCache {
-    /// The view version and width it was laid out for.
-    key: (u64, u32),
+    /// The view version, width and font size it was laid out for.
+    key: (u64, u32, u32),
     rows: Vec<(f32, Row)>,
     height: f32,
 }
 
-fn build_log(game: &Game, width: f32) -> LogCache {
-    let size = log_size(width);
+fn build_log(game: &Game, width: f32, size: f32) -> LogCache {
     let mut rows = Vec::new();
     let mut y = 4.;
     for entry in &game.view.log {
@@ -1123,22 +1131,33 @@ fn build_log(game: &Game, width: f32) -> LogCache {
         }
     }
     LogCache {
-        key: (game.version, width.to_bits()),
+        key: (game.version, width.to_bits(), size.to_bits()),
         rows,
         height: y + 6.,
     }
 }
 
-fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
+fn log_panel(
+    game: &Game,
+    r: Rect,
+    input: &Input,
+    art: &Art,
+    view: &mut View,
+    framed: bool,
+    click_to_expand: bool,
+) {
+    let size = log_panel_size(r.w, click_to_expand);
     let key_matches = view
         .log
         .as_ref()
-        .is_some_and(|log| log.key == (game.version, r.w.to_bits()));
+        .is_some_and(|log| log.key == (game.version, r.w.to_bits(), size.to_bits()));
     if !key_matches {
-        view.log = Some(build_log(game, r.w));
+        view.log = Some(build_log(game, r.w, size));
     }
     let log = view.log.take().unwrap();
-    panel(r);
+    if !framed {
+        panel(r);
+    }
     let max = (log.height - r.h).max(0.);
     if r.contains(input.mouse) && input.scroll != 0. {
         let current = view.log_scroll.unwrap_or(max);
@@ -1146,8 +1165,8 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
         view.log_scroll = (next < max - 1.).then_some(next);
     }
     // The scrollbar: drag the thumb, or click the track to jump there.
-    let bar = (r.h * r.h / log.height).max(24.);
-    let travel = r.h - bar - 6.;
+    let bar = (r.h * r.h / log.height).max(24.).min((r.h - 6.).max(0.));
+    let travel = (r.h - bar - 6.).max(0.);
     let track = Rect::new(r.right() - 14., r.y + 3., 14., r.h - 6.);
     if max > 0. && input.press && track.contains(input.mouse) {
         let top = track.y + travel * view.log_scroll.unwrap_or(max).min(max) / max;
@@ -1160,7 +1179,7 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
     }
     if let Some(grab) = view.log_drag {
         if input.held && max > 0. {
-            let t = ((input.mouse.y - grab - track.y) / travel).clamp(0., 1.);
+            let t = ((input.mouse.y - grab - track.y) / travel.max(1.)).clamp(0., 1.);
             let next = t * max;
             view.log_scroll = (next < max - 1.).then_some(next);
             gfx::claim_touch_drag();
@@ -1180,7 +1199,20 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             gfx::claim_touch_drag();
         }
     }
-    let size = log_size(r.w);
+    let jump = Rect::new(r.center().x - 70., r.bottom() - 40., 140., 30.);
+    let over_jump = view.log_scroll.is_some() && jump.contains(input.mouse);
+    let over_bar = max > 0. && track.contains(input.mouse);
+    let expand_hover = click_to_expand
+        && r.contains(input.mouse)
+        && !over_bar
+        && !over_jump
+        && view.log_drag.is_none();
+    if expand_hover {
+        gfx::cursor(CursorIcon::PointingHand);
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, pal().accent);
+    }
+    let selectable = !click_to_expand;
+    let pinned_before = view.pinned.is_some();
     let offset = view.log_scroll.unwrap_or(max).min(max);
     for (y, row) in &log.rows {
         let top = r.y + y - offset;
@@ -1207,22 +1239,35 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
                     Color { a: 0., ..wash },
                 );
                 draw_rectangle(band.x, band.y, 2., band.h, pal().accent);
-                gfx::selectable_text(
-                    text,
-                    band.x + 9.,
-                    band.y + size + 2.,
-                    size - 1.,
-                    if *current {
-                        pal().log_head_now
-                    } else {
-                        pal().log_head
-                    },
-                    Face::Title,
-                );
+                let head_color = if *current {
+                    pal().log_head_now
+                } else {
+                    pal().log_head
+                };
+                if selectable {
+                    gfx::selectable_text(
+                        text,
+                        band.x + 9.,
+                        band.y + size + 2.,
+                        size - 1.,
+                        head_color,
+                        Face::Title,
+                    );
+                } else {
+                    title(text, band.x + 9., band.y + size + 2., size - 1., head_color);
+                }
             }
             Row::Items(x, items) => {
                 for (px, piece) in items {
-                    draw_piece(piece, vec2(r.x + x + px, top), size, true, input, art, view);
+                    draw_piece(
+                        piece,
+                        vec2(r.x + x + px, top),
+                        size,
+                        selectable,
+                        input,
+                        art,
+                        view,
+                    );
                 }
             }
         }
@@ -1240,30 +1285,57 @@ fn log_panel(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
             if active { pal().accent } else { pal().line },
         );
     }
-    let jump = Rect::new(r.center().x - 70., r.bottom() - 40., 140., 30.);
+    let mut jumped = false;
     if view.log_scroll.is_some() {
         gfx::cover("jump-to-latest", jump);
+        if input.button("Jump to latest", jump, true, Style::Primary) {
+            view.log_scroll = None;
+            jumped = true;
+        }
     }
-    if view.log_scroll.is_some() && input.button("Jump to latest", jump, true, Style::Primary) {
-        view.log_scroll = None;
+    if expand_hover && input.click && !jumped && view.pinned.is_some() == pinned_before {
+        view.tab = 0;
+        view.expanded = true;
+        view.log_drag = None;
     }
     view.log = Some(log);
 }
 
 fn help_panel(r: Rect, input: &Input, view: &mut View) {
-    panel(r);
     let text = format!(
-        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. On small screens, use Draw to draw a card. Other decisions open a list of options. Close the list to study the board and tap Choose to reopen it. On larger screens, the list stays below your hand. Keys 1-9 select numbered options.\n\nClick a glowing supply achievement to claim it, or click Achieve (the trophy on phones) to see available achievements. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Copy log puts the whole log on the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. On phones, Game log opens the log and Help. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nYou can turn on hints and card tracking in Setup. Card tracking shows every uniquely known face-down card — in decks, opponent private piles, achievements, the junk and Safes. Tap a deck to switch between its remaining cards in draw order and the complete card reference. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
+        "HOW TO PLAY\n\nWhen it is your move, legal cards glow. Tap a card to play it. Tap a highlighted stack to splay it. If only one splay is available, you can also use the button beside Decline. All moves (M) opens the full list. Decisions that need more options open it automatically. Keys 1–9 select numbered moves. Close the list or press Esc to study the board.\n\nClick a glowing supply achievement to claim it, or click the trophy to see available achievements. Hover (or tap on touch) a player's Safe to see its ordered secrets; click a glowing secret to choose it. Safe numbers show count/capacity. Unknown fronts stay hidden, even in your own Safe.\n\nRight-click a card, or a card name in the log, to see it full size; click again to close it. Hovering a name in the log also previews it. Click the game log to open it in a pop-up and copy it to the clipboard. On touchscreens, pinch to zoom, drag to pan or scroll, and long-press a card to read it full size (a tap works on any card you can't play, or a card name in the log). Pinch the open card to zoom, drag to pan, and tap to return to the table.\n\nScroll over your hand, or drag the bar at its right edge, to see more rows. Each player's summary counts every zone: achievements, score, hand, forecast, Safe and Museums, with the limit after a slash. Issued Decrees sit with the achievements. Hover a count for details and click it to see the cards: fronts for your own hand and forecast, backs for the opponent's unless a rule lets you look (Emperor Meiji's borrowed hand, a Hitchhiking controller's inspection). Click the junk count to see the junk; with Wernher von Braun it shows its fronts. The forecast opens by itself when you promote.\n\nUnder each stack, click its size to see the cards. Tap the splay arrow to check what buried cards add. Choose a set above the decks to see its counts. Specials opens the special achievements and available Decrees. With Artifacts, the sixth column is the artifact on display.\n\nYou can turn on hints and card tracking in Setup. Card tracking shows every uniquely known face-down card — in decks, opponent private piles, achievements, the junk and Safes. Tap a deck to see its draw order and cards whose locations you cannot pin down. Card reference shows every card of that set and age. Hint searches up to 4,096 simulations and marks its suggested option. You still choose the move.\n\nIn 2-player mode, Switch seats changes your view. Autoswitch follows the next actual choice, including shared effects and demands; forced choices and shortcuts resolve first.\n\nUndo (Ctrl+Z) restores your previous choice (either player's in 2-player mode). Esc opens setup. F11 toggles fullscreen. F12 saves a screenshot.\n\nQUICK REFERENCE\n\n{RULES}\n\nInari plays Innovation, a game by Carl Chudyk. Fonts: Cinzel and Alegreya Sans (SIL Open Font License)."
     );
     let size = log_size(r.w) + 1.;
-    let all = lines(&text, r.w - 28., size);
+    let all = lines(&text, r.w - 36., size);
     let row = size * 1.35;
-    let visible = ((r.h - 24.) / row).floor() as usize;
+    let visible = ((r.h - 24.) / row).floor().max(1.) as usize;
     let max = all.len().saturating_sub(visible) as f32;
     if r.contains(input.mouse) && input.scroll != 0. {
         view.help_scroll -= input.scroll.signum() * 3.;
     }
-    if max > 0.
+    let track = Rect::new(r.right() - 14., r.y + 3., 14., r.h - 6.);
+    let bar = (r.h * visible as f32 / all.len().max(1) as f32)
+        .max(24.)
+        .min((r.h - 6.).max(0.));
+    let travel = (r.h - bar - 6.).max(0.);
+    if max > 0. && input.press && track.contains(input.mouse) {
+        let top = track.y + travel * view.help_scroll.clamp(0., max) / max;
+        let grab = input.mouse.y - top;
+        view.help_drag = Some(if (0. ..=bar).contains(&grab) {
+            grab
+        } else {
+            bar / 2.
+        });
+    }
+    if let Some(grab) = view.help_drag {
+        if input.held && max > 0. {
+            let t = ((input.mouse.y - grab - track.y) / travel.max(1.)).clamp(0., 1.);
+            view.help_scroll = t * max;
+            gfx::claim_touch_drag();
+        } else {
+            view.help_drag = None;
+        }
+    } else if max > 0.
         && let Some((start, delta)) = input.touch_drag
         && r.contains(start)
         && delta.y != 0.
@@ -1292,31 +1364,30 @@ fn help_panel(r: Rect, input: &Input, view: &mut View) {
             face_of(caps),
         );
     }
+    if max > 0. {
+        let active = view.help_drag.is_some() || track.contains(input.mouse);
+        let (x, w) = if active {
+            (r.right() - 9., 6.)
+        } else {
+            (r.right() - 7., 4.)
+        };
+        rrect(
+            Rect::new(x, track.y + travel * view.help_scroll / max, w, bar),
+            w / 2.,
+            if active { pal().accent } else { pal().line },
+        );
+    }
 }
 
 // ------------------------------------------------------------------- table
 
-struct Stats {
-    achievements: usize,
-    score: i64,
-    icons: [usize; 7],
-    food: usize,
-}
-fn stats(game: &Game, player: usize) -> Stats {
-    let p = &game.view.players[player];
-    Stats {
-        achievements: p.achievement_count,
-        score: p.score_total,
-        icons: p.icons,
-        food: p.food,
-    }
-}
 /// A card's code, title, face-up value and color on one line.
 fn face_line(id: FaceId) -> String {
     let f = face(id);
     format!("{} {} [{} {}]", f.code, f.title, f.value, f.color.name())
 }
-/// A card's public back, such as "Echoes 3".
+
+/// Only the public back of a face-down card: set and age.
 fn back(id: FaceId) -> String {
     let f = face(id);
     format!("{} {}", f.set.name(), f.age)
@@ -1398,14 +1469,20 @@ impl Zone {
                 p.hand.iter().any(|&id| legal_card(game, id))
             }
             Zone::Museums => p.museums.iter().any(|&(_, id)| legal_card(game, id)),
-            Zone::Safe => game.human_turn() && p.safe.iter().any(|c| c.legal),
+            Zone::Safe => game.human_turn() && p.safe.iter().any(|c| c.option.is_some()),
             _ => false,
         }
     }
 
-    /// Whether the suggested card lives inside this zone's popup.
-    fn has_hint(self, game: &Game, player: usize, suggested: FaceId) -> bool {
+    /// Safe claims identify a slot without revealing the suggested card.
+    fn has_hint(self, game: &Game, player: usize, suggested: Option<FaceId>) -> bool {
         let p = &game.view.players[player];
+        if self == Zone::Safe {
+            return matches!(game.hint, Hint::Ready(i) if p.safe.iter().any(|c| c.option == Some(i)));
+        }
+        let Some(suggested) = suggested else {
+            return false;
+        };
         match self {
             Zone::Score => p.score.contains(&suggested),
             Zone::Forecast => p.forecast.contains(&suggested),
@@ -1439,7 +1516,7 @@ fn zone_tip(zone: Zone, game: &Game, player: usize) -> String {
                 .map(|a| match a {
                     Held::Card(c) => back(*c),
                     Held::Special(s) => title_case(s.name()),
-                    Held::Museum(id) => format!("Museum {}", id + 1),
+                    Held::Museum(id) => format!("Museum {id}"),
                 })
                 .chain(p.decrees.iter().map(|(d, _)| format!("{d} Decree")))
                 .collect::<Vec<_>>();
@@ -1529,6 +1606,15 @@ fn safe_popup_rect(anchor: Rect, count: usize, width_limit: f32) -> Rect {
     )
 }
 
+/// A Safe near the right edge opens to the left of its icon. Keep the
+/// hover open along the diagonal from the icon to either end of the row.
+fn approaching_safe(anchor: Rect, popup: Rect, mouse: Vec2) -> bool {
+    let t = (mouse.y - anchor.center().y) / (anchor.h / 2.);
+    (0.0..=1.0).contains(&t)
+        && mouse.x >= anchor.x + t * (popup.x - anchor.x)
+        && mouse.x <= anchor.right() + t * (popup.right() - anchor.right())
+}
+
 /// The pulsing glow around a legal choice.
 fn glow(r: Rect) {
     let pulse = (gfx::time() * 3.).sin() as f32 * 0.5 + 0.5;
@@ -1614,7 +1700,10 @@ fn safe_popup(
             view.safe_pinned = false;
             return;
         }
-    } else if !anchor.contains(input.mouse) && !r.contains(input.mouse) {
+    } else if !anchor.contains(input.mouse)
+        && !r.contains(input.mouse)
+        && (input.click || !approaching_safe(anchor, r, input.mouse))
+    {
         view.safe = None;
         return;
     }
@@ -1646,7 +1735,8 @@ fn safe_popup(
         let step = ((r.w - 24.) / cards.len() as f32).min(118.);
         let w = step - 10.;
         let tile = Rect::new(r.x + 12. + i as f32 * step, r.y + 34., w, w * 77. / 108.);
-        let legal = card.legal && game.human_turn();
+        let option = card.option.filter(|_| game.human_turn());
+        let legal = option.is_some();
         let hover = tile.contains(input.mouse);
         if game.tracking
             && let Some(id) = card.known
@@ -1690,16 +1780,10 @@ fn safe_popup(
                 false,
             );
             if hover {
-                if legal {
-                    gfx::cursor(CursorIcon::PointingHand);
-                }
                 if input.right_click || (input.touch && !legal && input.click) {
                     view.pinned = Some(PinnedCard::new(id, input.touch));
                 } else if !input.touch {
                     view.zoom = Some(id);
-                }
-                if legal && input.click {
-                    picked = Some(i);
                 }
             }
         } else {
@@ -1721,16 +1805,19 @@ fn safe_popup(
                 false,
             );
             if hover {
-                if legal {
-                    gfx::cursor(CursorIcon::PointingHand);
-                }
                 view.tooltip =
                     Some(card.known.map(face_line).unwrap_or_else(|| {
                         "Unknown secret; its front cannot be inspected.".into()
                     }));
-                if legal && input.click {
-                    picked = Some(i);
-                }
+            }
+        }
+        if option.is_some_and(|i| game.hint == Hint::Ready(i)) {
+            card_hint(tile);
+        }
+        if hover && legal {
+            gfx::cursor(CursorIcon::PointingHand);
+            if input.click {
+                picked = option;
             }
         }
     }
@@ -1741,11 +1828,10 @@ fn safe_popup(
         11.,
         pal().muted,
     );
-    if let Some(position) = picked {
-        game.choose_secret(player, position);
+    if let Some(index) = picked {
+        play_option(game, view, index);
         view.safe = None;
         view.safe_pinned = false;
-        view.choices_page = 0;
     }
 }
 
@@ -1758,11 +1844,6 @@ fn set_color(set: Set) -> Color {
 /// The age, name and emblem printed on a back of the set.
 fn set_on_back(set: Set) -> Color {
     pal().set(set).on_back
-}
-
-/// The same hues, readable for numbers on the panels.
-fn set_ink(set: Set) -> Color {
-    pal().set(set).ink
 }
 
 /// The set whose supply a special achievement comes from.
@@ -1903,6 +1984,15 @@ fn hint_badge(at: Vec2, radius: f32) {
     draw_line(b.x, b.y, c.x, c.y, radius * 0.25, HINT_FILL);
 }
 
+fn card_hint(r: Rect) {
+    draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 12., HINT_INK);
+    draw_rectangle_lines(r.x - 2., r.y - 2., r.w + 4., r.h + 4., 8., HINT_FILL);
+    let radius = (r.w * 0.11).clamp(8., 16.);
+    let at = vec2(r.right() - radius, r.center().y);
+    draw_circle(at.x, at.y, radius + 2., HINT_FILL);
+    hint_badge(at, radius);
+}
+
 /// Outline playable cards and mark the suggested one. A right click
 /// opens the card full size.
 fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, legal: bool) {
@@ -1918,12 +2008,7 @@ fn table_card(input: &Input, art: &Art, view: &mut View, id: FaceId, r: Rect, le
     }
     art.draw(id, r);
     if legal && view.suggested_card == Some(id) {
-        draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 12., HINT_INK);
-        draw_rectangle_lines(r.x - 2., r.y - 2., r.w + 4., r.h + 4., 8., HINT_FILL);
-        let radius = (r.w * 0.11).clamp(8., 16.);
-        let at = vec2(r.right() - radius, r.center().y);
-        draw_circle(at.x, at.y, radius + 2., HINT_FILL);
-        hint_badge(at, radius);
+        card_hint(r);
     } else if legal && (view.highlight == Some(id) || view.card_options == Some(id) || hover) {
         draw_rectangle_lines(r.x - 3., r.y - 3., r.w + 6., r.h + 6., 10., pal().accent);
     } else if legal {
@@ -1959,18 +2044,6 @@ fn peeks(st: &StackView, r: Rect, color: CardColor) {
             pal().peek_edge,
         );
     }
-}
-
-/// A rimmed dark tile holding a pale glyph.
-fn glyph_tile(art: &Art, g: Glyph, x: f32, y: f32, s: f32) {
-    let e = &pal().enamel;
-    boxed(
-        Rect::new(x, y, s, s),
-        s * 0.2,
-        rgba(e.disc),
-        rgba(e.disc_rim),
-    );
-    art.glyph(g, x + s * 0.16, y + s * 0.16, s * 0.68, rgba(e.disc_ink));
 }
 
 #[derive(Clone, Default)]
@@ -2158,7 +2231,7 @@ fn buried_strip(
             pal().accent,
         );
         let clicked = hover && (input.click || input.right_click);
-        let icons = if !compact || clicked {
+        let icons = if !compact || clicked || (hover && !input.touch) {
             buried_icons(st)
         } else {
             Vec::new()
@@ -2183,12 +2256,9 @@ fn buried_strip(
         if clicked {
             let text = if icons.is_empty() { "—" } else { "" };
             view.pinned_tooltip = Some((text.into(), TooltipIcons::Splay(icons), button.center()));
-        } else if hover && !compact && !input.touch {
+        } else if hover && !input.touch {
             if icons.is_empty() {
-                view.tooltip = Some(format!(
-                    "Splayed {}: buried cards add nothing",
-                    st.splay.name().to_lowercase()
-                ));
+                view.tooltip = Some(format!("Splayed {}", st.splay.name().to_lowercase()));
             } else {
                 view.tooltip = Some(String::new());
                 view.tooltip_icons = TooltipIcons::Splay(icons);
@@ -2196,6 +2266,9 @@ fn buried_strip(
         }
     }
     let hover = pill.contains(input.mouse);
+    if hover {
+        gfx::cursor(CursorIcon::PointingHand);
+    }
     boxed(
         pill,
         9.,
@@ -2210,10 +2283,34 @@ fn buried_strip(
         pal().ink,
         true,
     );
-    if hover {
-        view.tooltip = Some(format!("Show all {n} cards in this stack"));
-    }
     hover && input.click
+}
+
+/// When several splays are offered, make the result of a tap visible on
+/// each stack. The arrow below the card still shows its current splay.
+fn splay_target(art: &Art, choice: &DecisionView, top: FaceId, r: Rect) {
+    let mut directions = choice
+        .options
+        .iter()
+        .filter(|o| o.card == Some(top))
+        .filter_map(|o| o.splay);
+    let Some(direction) = directions.next() else {
+        return;
+    };
+    // Use the left icon column so the action never covers the card text.
+    let size = (r.w * 0.16).min(36.);
+    let x = r.x + r.w * 0.107;
+    let y = r.center().y;
+    let badge = Rect::new(x - size / 2., y - size / 2., size, size);
+    let style = pal().primary;
+    boxed(badge, size * 0.25, style.fill, pal().paper);
+    if directions.next().is_some() {
+        centered("…", x, y + size * 0.06, size * 0.82, style.ink, true);
+    } else if let Some(glyph) = splay_glyph(direction) {
+        art.glyph(glyph, badge.x, badge.y, size, style.ink);
+    } else {
+        centered("×", x, y + size * 0.28, size * 0.85, style.ink, true);
+    }
 }
 
 fn board(
@@ -2227,7 +2324,7 @@ fn board(
 ) {
     let p = &game.view.players[player];
     for (i, color) in COLORS.into_iter().enumerate() {
-        let r = layout.board_rect(game.view.artifacts, i, y);
+        let r = layout.board_rect(i, y);
         let st = &p.stacks[i];
         if let Some(top) = st.top() {
             peeks(st, r, color);
@@ -2236,7 +2333,14 @@ fn board(
             } else {
                 input
             };
-            table_card(card_input, art, view, top, r, legal_card(game, top));
+            let legal = legal_card(game, top);
+            table_card(card_input, art, view, top, r, legal);
+            if legal
+                && let Some(choice) = &game.view.decision
+                && choice.single_splay().is_none()
+            {
+                splay_target(art, choice, top, r);
+            }
         } else {
             boxed(
                 r,
@@ -2253,7 +2357,7 @@ fn board(
         display_slot(
             game,
             player,
-            layout.board_rect(true, 5, y),
+            layout.board_rect(5, y),
             layout,
             input,
             art,
@@ -2333,79 +2437,126 @@ fn display_slot(
         14.,
         pal().label,
     );
-    if r.contains(input.mouse) {
-        view.tooltip = Some("No artifact on display".into());
-    }
 }
 
-/// Name, then one cell per zone: achievements, score, hand, forecast, Safe,
-/// Museums, as counts with their limits. Hovering a cell names
-/// the contents; clicking opens them.
-fn player_box(game: &Game, player: usize, r: Rect, input: &Input, art: &Art, view: &mut View) {
-    let v = &game.view;
-    let active = v.over.is_none() && v.current_player == player;
-    panel(r);
-    if active {
-        draw_rectangle_lines(r.x - 1., r.y - 1., r.w + 2., r.h + 2., 2., pal().glow);
+fn summary(game: &Game, own: bool, layout: &Layout, input: &Input, art: &Art, view: &mut View) {
+    let player = if own { game.human } else { 1 - game.human };
+    let r = layout.summary(own);
+    let beside_board = layout.summaries_beside_boards();
+    if !beside_board {
+        panel(r);
+    } else {
+        rrect(r, 8., pal().paper);
     }
+    let v = &game.view;
+    let who = name(player, game.human, game.two_player);
     let color = if player == game.human {
         pal().you
     } else {
         pal().rival
     };
-    let who = name(player, game.human, game.two_player);
-    title(who, r.x + 12., r.y + 25., 18., color);
-    label(
-        &format!("Player {}", player + 1),
-        r.x + 20. + measure_face(who, 18., Face::Title),
-        r.y + 24.,
-        13.,
-        pal().muted,
-    );
-    if active {
-        let status = if player == game.human {
-            "your move"
-        } else if game.thinking() {
-            "thinking..."
-        } else {
-            "to move"
-        };
-        let w = measure_face(status, 10.5, Face::Title) + 18.;
-        let pill = Rect::new(r.right() - w - 10., r.y + 9., w, 19.);
-        rrect(pill, 9., pal().primary.fill);
-        centered_title(
-            status,
-            pill.center().x,
-            pill.y + 13.5,
-            10.5,
-            pal().primary.ink,
-        );
-    }
-    let zones = Zone::shown(game, player);
-    let cell_w = (r.w - 16.) / zones.len() as f32;
-    for (i, &zone) in zones.iter().enumerate() {
-        let cell = Rect::new(r.x + 8. + i as f32 * cell_w, r.y + 36., cell_w - 4., 54.);
-        art.glyph(
-            zone.glyph(),
-            cell.center().x - 9.,
-            cell.y + 5.,
-            18.,
-            pal().accent,
-        );
-        let (count, limit) = zone.numbers(game, player);
-        let ink = if count == "0" { pal().dim } else { pal().ink };
-        let baseline = cell.y + 45.;
-        match limit {
-            None => centered_title(&count, cell.center().x, baseline, 18., ink),
-            Some(small) => {
-                let cw = measure_face(&count, 18., Face::Title);
-                let sw = measure_face(&small, 12., Face::Title);
-                let x = cell.center().x - (cw + sw) / 2.;
-                title(&count, x, baseline, 18., ink);
-                title(&small, x + cw, baseline, 12., pal().muted);
-            }
+    let active = v.over.is_none() && v.current_player == player;
+    let x = r.x + 10.;
+    let baseline = r.y + 22.;
+    heading(who, x, baseline, 20., color);
+    let (zone_x, zone_y) = if beside_board {
+        if active {
+            centered_title("Active", r.right() - 46., r.y + 20., 14., pal().accent);
         }
+        (r.x + 4., r.y + 25. + (r.h - 126.) * 0.24)
+    } else {
+        if active {
+            draw_rectangle_lines(r.x, r.y, r.w, r.h, 2., pal().glow);
+        }
+        (r.x + 58., r.y + 2.)
+    };
+    if own || !game.two_player {
+        let (px, py) = if beside_board {
+            (x + 44., baseline - 1.)
+        } else {
+            (x, r.y + 41.)
+        };
+        label(&format!("P{}", player + 1), px, py, 16., pal().muted);
+    }
+    let a = &v.players[player];
+    let b = &v.players[1 - player];
+    let zones = Zone::shown(game, player);
+    let zone_count = zones.len();
+    let step = (r.right() - 4. - zone_x) / zone_count as f32;
+    for (i, zone) in zones.into_iter().enumerate() {
+        let cell = Rect::new(zone_x + i as f32 * step, zone_y, step - 3., 44.);
+        let lead = match zone {
+            Zone::Achievements => a.achievement_count > b.achievement_count,
+            Zone::Score => a.score_total > b.score_total,
+            _ => false,
+        };
+        if lead {
+            boxed(cell, 4., pal().lead.fill, pal().lead.edge);
+        }
+        let (count, limit) = zone.numbers(game, player);
+        let text = count + &limit.unwrap_or_default();
+        let cx = cell.center().x;
+        let text_w = measure(&text, 20., true).max(1.);
+        let font = 20f32.min(20. * (cell.w - 2.) / text_w);
+        art.glyph(zone.glyph(), cx - 11., cell.y + 2., 22., pal().accent);
+        centered(
+            &text,
+            cx,
+            cell.y + 42.,
+            font,
+            if lead { pal().lead.ink } else { pal().ink },
+            true,
+        );
         zone_interaction(zone, game, player, cell, input, view);
+    }
+    // Put the leader highlight beside the icon on each board.
+    let columns = ICONS.len() + usize::from(v.age_zero);
+    let icon_x = r.x + 4.;
+    let pitch = (r.w - 8.) / columns as f32;
+    let (y, h) = if beside_board {
+        (r.bottom() - 53. - (r.h - 126.) * 0.22, 48.)
+    } else {
+        (r.y + 48., 28.)
+    };
+    for i in 0..columns {
+        let cell = Rect::new(icon_x + pitch * i as f32, y, pitch - 3., h);
+        let (n, other) = if i == ICONS.len() {
+            (a.food, b.food)
+        } else {
+            (a.icons[i], b.icons[i])
+        };
+        let lead = n > other;
+        if lead {
+            boxed(cell, 4., pal().lead.fill, pal().lead.edge);
+        }
+        let x = cell.center().x - if beside_board { 11. } else { 22. };
+        if let Some(&icon) = ICONS.get(i) {
+            art.icon(icon, x, cell.y + 3., 22.);
+        } else {
+            art.tile(Key::Food, x, cell.y + 3., 22.);
+        }
+        centered(
+            &n.to_string(),
+            cell.center().x + if beside_board { 0. } else { 13. },
+            cell.y + if beside_board { 43. } else { 21. },
+            20.,
+            if lead {
+                pal().lead.ink
+            } else if n == 0 {
+                pal().muted
+            } else {
+                pal().ink
+            },
+            true,
+        );
+        let icon = ICONS.get(i).map_or("Food", |icon| icon.name());
+        if cell.contains(input.mouse) {
+            view.tooltip = Some(format!(
+                "{} · {who} {n}, {} {other}",
+                title_case(icon),
+                name(1 - player, game.human, game.two_player)
+            ));
+        }
     }
 }
 
@@ -2421,10 +2572,7 @@ fn zone_interaction(
     if hover {
         draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 1., pal().line);
     }
-    if view
-        .suggested_card
-        .is_some_and(|card| zone.has_hint(game, player, card))
-    {
+    if zone.has_hint(game, player, view.suggested_card) {
         draw_rectangle_lines(
             cell.x - 1.,
             cell.y - 1.,
@@ -2435,7 +2583,11 @@ fn zone_interaction(
         );
         draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 4., HINT_FILL);
     } else if zone.has_legal(game, player) {
-        draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 2., pal().glow);
+        if zone == Zone::Safe {
+            glow(cell);
+        } else {
+            draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 2., pal().glow);
+        }
     }
     if !hover {
         return;
@@ -2452,16 +2604,13 @@ fn zone_interaction(
         }
         return;
     }
+    let mut tip = zone_tip(zone, game, player);
     let popup = zone.popup(player);
-    view.tooltip = Some(format!(
-        "{}{}",
-        zone_tip(zone, game, player),
-        if popup.is_some() {
-            "\nClick to view"
-        } else {
-            ""
-        }
-    ));
+    if popup.is_some() {
+        gfx::cursor(CursorIcon::PointingHand);
+        tip.push_str("\nClick to view.");
+    }
+    view.tooltip = Some(tip);
     if zone == Zone::Score {
         view.tooltip_icons = TooltipIcons::Score(game.view.players[player].bonuses.clone());
     }
@@ -2481,15 +2630,15 @@ fn deck_target(
 ) {
     if hit.contains(input.mouse) {
         draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
+        gfx::cursor(CursorIcon::PointingHand);
         view.tooltip = Some(format!(
-            "{} {age} deck: {n} card{} left\n{}",
+            "{} {age}: {n} left\nClick to {}",
             set.name(),
-            if n == 1 { "" } else { "s" },
             if game.tracking {
-                "Click for tracking and card reference"
+                "see draw order and reference"
             } else {
-                "Click for card reference"
-            },
+                "list all cards in this deck"
+            }
         ));
         if input.click {
             view.popup = Some(Popup::Deck(set, age));
@@ -2529,15 +2678,17 @@ fn achievement_chip(
         }
     }
     if Rect::new(tile.x, tile.y, pitch, tile.h).contains(input.mouse) {
-        view.tooltip = Some(format!(
-            "{} {age} achievement{}",
-            set.name(),
-            if legal {
-                " · click to achieve"
-            } else {
-                " available\nClick to see available achievements"
-            }
-        ));
+        view.tooltip = Some(if legal {
+            format!(
+                "{} {age} achievement\nClick to claim (right-click to see all)",
+                set.name()
+            )
+        } else {
+            format!(
+                "{} {age} achievement\nClick to see available achievements",
+                set.name()
+            )
+        });
         gfx::cursor(CursorIcon::PointingHand);
         if legal {
             if input.click {
@@ -2549,361 +2700,6 @@ fn achievement_chip(
             view.popup = Some(Popup::AvailableAchievements);
         }
     }
-}
-
-/// Decks, achievements, Museums, junk, Decrees and specials between the
-/// summaries. With every expansion the rows are full: labels give way to set
-/// emblems, then the achievements close up, before anything leaves the panel.
-fn supply(game: &Game, r: Rect, input: &Input, art: &Art, view: &mut View) {
-    /// Expansion counts per row under each Base count, and in the legend.
-    const GRID: usize = 3;
-    /// Room for a set emblem standing in for a label.
-    const EMBLEM: f32 = 15.;
-    let supply = &game.view.supply;
-    panel(r);
-    let x0 = r.x + 78.;
-    let right = r.right() - 8.;
-    // Base first; a view without decks draws empty counts rather than failing.
-    let empty = DeckRow {
-        set: Set::Base,
-        counts: [0; 12],
-    };
-    let (base_row, rest) = supply.decks.split_first().unwrap_or((&empty, &[]));
-    // Expansion order: Echoes, Figures, Cities, Artifacts, Unseen.
-    let mut expansions: Vec<(Set, &[usize; 12])> =
-        rest.iter().map(|row| (row.set, &row.counts)).collect();
-    expansions.sort_by_key(|&(set, _)| {
-        [
-            Set::Echoes,
-            Set::Figures,
-            Set::Cities,
-            Set::Artifacts,
-            Set::Unseen,
-        ]
-        .iter()
-        .position(|&s| s == set)
-    });
-    let rows = expansions.len().div_ceil(GRID);
-    // Decks by value: the Base back and count, then the enabled expansions'
-    // counts in their set inks, in the grid the legend under the label
-    // shows. Clicking a count lists every card of that deck for reference.
-    caps("Decks", r.x + 12., r.y + 24., 10.5);
-    for (k, (set, _)) in expansions.iter().enumerate() {
-        if let Some(g) = set_glyph(*set) {
-            art.glyph(
-                g,
-                r.x + 12. + (k % GRID) as f32 * 14.,
-                r.y + 29. + (k / GRID) as f32 * 10.,
-                10.,
-                set_ink(*set),
-            );
-        }
-    }
-    // The Age 0 deck appears only once Age 0 is in play.
-    let first = usize::from(!game.view.age_zero);
-    let step = (right - x0) / (12 - first) as f32;
-    let cell = ((step - 2.) / GRID as f32).min(20.);
-    for age in first..=11usize {
-        let x = x0 + (age - first) as f32 * step;
-        let (chip, size, baseline) = if expansions.is_empty() {
-            (Rect::new(x, r.y + 9., 19., 26.), 17., r.y + 28.)
-        } else {
-            (Rect::new(x, r.y + 6., 16., 21.), 14., r.y + 22.)
-        };
-        back_chip(Set::Base, age as u8, chip, false);
-        let base = base_row.counts[age];
-        let base_text = base.to_string();
-        title(
-            &base_text,
-            chip.right() + 4.,
-            baseline,
-            size,
-            if base == 0 { pal().muted } else { pal().ink },
-        );
-        let mut targets = vec![(
-            Set::Base,
-            base,
-            Rect::new(
-                x - 1.,
-                chip.y - 1.,
-                chip.w + 6. + measure_face(&base_text, size, Face::Title),
-                chip.h + 2.,
-            ),
-        )];
-        for (k, (set, counts)) in expansions.iter().enumerate() {
-            let n = counts[age];
-            let (nx, ny) = (
-                x + (k % GRID) as f32 * cell,
-                r.y + 37. + (k / GRID) as f32 * 10.,
-            );
-            draw_str(
-                &n.to_string(),
-                nx,
-                ny,
-                10.5,
-                if n == 0 { pal().muted } else { set_ink(*set) },
-                true,
-            );
-            targets.push((*set, n, Rect::new(nx - 2., ny - 9., cell, 10.)));
-        }
-        for (set, n, hit) in targets {
-            deck_target(game, input, view, set, age as u8, n, hit);
-        }
-    }
-
-    // Available standard achievements (including any that effects added),
-    // Museums, the junk and the Decrees share one row.
-    let y = r.y + if rows < 2 { 44. } else { 51. };
-    caps("Achieve", r.x + 12., y + 15., 10.5);
-    let available = &supply.achievements;
-    let achieve_hit = Rect::new(r.x + 8., y, x0 - r.x - 12., 21.);
-    if achieve_hit.contains(input.mouse) {
-        draw_rectangle_lines(
-            achieve_hit.x,
-            achieve_hit.y,
-            achieve_hit.w,
-            achieve_hit.h,
-            1.,
-            pal().glow,
-        );
-        gfx::cursor(CursorIcon::PointingHand);
-        let plural = if available.len() == 1 { "" } else { "s" };
-        view.tooltip = Some(format!(
-            "Available achievements: {} card{plural}\nClick to see available achievements",
-            available.len()
-        ));
-        if input.click {
-            view.popup = Some(Popup::AvailableAchievements);
-        }
-    }
-    let junked = &supply.junk;
-    // Special achievements are cards, so the junk's count includes them.
-    let junk_count = junked.len() + supply.junk_specials.len();
-    let junk_text = junk_count.to_string();
-    let none = "none available";
-    let none_w = measure(none, 13., false);
-    let label_w = |text: &str| measure_face(text, 10.5, Face::Title) + 8.;
-    let decree_chips: Vec<(String, f32)> = supply
-        .decrees
-        .iter()
-        .map(|(decree, _)| {
-            let short: String = decree.chars().take(3).collect();
-            let w = measure_face(&short, 10., Face::Title) + 12.;
-            (short, w)
-        })
-        .collect();
-    let decrees_w = if decree_chips.is_empty() {
-        none_w
-    } else {
-        decree_chips.iter().map(|(_, w)| w + 3.).sum()
-    };
-    let after = |labels: bool| {
-        let head = |text: &str| if labels { label_w(text) } else { EMBLEM };
-        let museums = if game.view.artifacts {
-            12. + head("Museums") + supply.museums_available as f32 * 23.
-        } else {
-            0.
-        };
-        let decrees = if game.view.figures {
-            12. + head("Decrees") + decrees_w
-        } else {
-            0.
-        };
-        let junk = 12. + label_w("Junk") - 2. + 19. + measure_face(&junk_text, 14., Face::Title);
-        museums + junk + decrees
-    };
-    let room = right - x0;
-    let wanted = available.len() as f32 * 20.;
-    let labels = available.is_empty() || wanted + after(true) <= room;
-    let pitch = if available.is_empty() {
-        20.
-    } else {
-        ((room - after(labels)) / available.len() as f32).clamp(10., 20.)
-    };
-    let mut x = x0;
-    for claimable in available {
-        achievement_chip(
-            game,
-            input,
-            view,
-            *claimable,
-            Rect::new(x, y, 16., 21.),
-            pitch,
-        );
-        x += pitch;
-    }
-    if available.is_empty() {
-        label(none, x, y + 15., 13., pal().muted);
-        x += none_w;
-    } else {
-        // The last chip is drawn whole.
-        x += 16. - pitch.min(16.) + 4.;
-    }
-    // A row label, or the emblem of the set that brings the group.
-    let head = |text: &str, set: Set, x: &mut f32| {
-        if labels {
-            caps(text, *x, y + 15., 10.5);
-            *x += label_w(text);
-        } else {
-            if let Some(g) = set_glyph(set) {
-                art.glyph(g, *x, y + 5., 11., set_ink(set));
-            }
-            *x += EMBLEM;
-        }
-    };
-    if game.view.artifacts {
-        x += 8.;
-        head("Museums", Set::Artifacts, &mut x);
-        let start = x;
-        for _ in 0..supply.museums_available {
-            glyph_tile(art, Glyph::Museum, x, y, 20.);
-            x += 23.;
-        }
-        if Rect::new(start, y, (x - start).max(20.), 21.).contains(input.mouse) {
-            view.tooltip = Some(format!(
-                "{} Museum{} available",
-                supply.museums_available,
-                if supply.museums_available == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ));
-        }
-    }
-    x += 12.;
-    caps("Junk", x, y + 15., 10.5);
-    x += label_w("Junk") - 2.;
-    art.glyph(Glyph::Junk, x, y + 2., 16., pal().accent);
-    title(&junk_text, x + 19., y + 15., 14., pal().ink);
-    let hit = Rect::new(x - 40., y, 80., 21.);
-    if hit.contains(input.mouse) {
-        draw_rectangle_lines(hit.x, hit.y, hit.w, hit.h, 1., pal().glow);
-        gfx::cursor(CursorIcon::PointingHand);
-        let specials = supply
-            .junk_specials
-            .iter()
-            .map(|&sp| title_case(sp.name()))
-            .collect::<Vec<_>>();
-        let plural = if junk_count == 1 { "" } else { "s" };
-        view.tooltip = Some(format!(
-            "Junk: {junk_count} card{plural}\n{}: {}\nSpecial achievements: {}\nClick to see the junk",
-            if supply.junk_visible {
-                "Cards"
-            } else {
-                "Backs"
-            },
-            if supply.junk_visible {
-                names(junked)
-            } else {
-                backs(junked)
-            },
-            if specials.is_empty() {
-                "none".into()
-            } else {
-                specials.join(", ")
-            }
-        ));
-        if input.click {
-            view.popup = Some(Popup::Junk);
-        }
-    }
-    x += 19. + measure_face(&junk_text, 14., Face::Title);
-    // Decrees are achievements too: the ones still available to issue.
-    if game.view.figures {
-        x += 12.;
-        head("Decrees", Set::Figures, &mut x);
-        for ((decree, color), (short, w)) in supply.decrees.iter().zip(&decree_chips) {
-            // A Decree's box carries the tint of the Figures that issue it.
-            let chip = Rect::new(x, y + 1., *w, 19.);
-            let [_, band, _, tint] = pal().card(*color);
-            boxed(chip, 3., tint, band);
-            centered_title(short, chip.center().x, y + 15., 10., pal().card_ink);
-            if chip.contains(input.mouse) {
-                view.tooltip = Some(format!(
-                    "{decree} Decree, available\n{}",
-                    decree_text(decree)
-                ));
-            }
-            x += w + 3.;
-        }
-        if supply.decrees.is_empty() {
-            label(none, x, y + 15., 13., pal().muted);
-        }
-    }
-
-    // Available special achievements, one group per set; claimed ones leave
-    // the supply. Several groups abbreviate, and each expansion's group
-    // carries its emblem and set colour.
-    let y = y + 26.;
-    caps("Specials", r.x + 12., y + 13., 10.5);
-    let groups = &supply.specials;
-    let compact = groups.len() > 1;
-    let mut x = x0;
-    for group in groups {
-        let set = group.first().map_or(Set::Base, |&sp| special_set(sp));
-        let edge = if set == Set::Base {
-            pal().line
-        } else {
-            set_ink(set)
-        };
-        if compact && let Some(g) = set_glyph(set) {
-            art.glyph(g, x, y + 3., 12., set_ink(set));
-            x += EMBLEM;
-        }
-        for &sp in group {
-            let name = title_case(sp.name());
-            let short: String = if compact {
-                name.chars().take(3).collect()
-            } else {
-                name.clone()
-            };
-            let w = if compact {
-                27.
-            } else {
-                measure_face(&short, 10.5, Face::Title) + 14.
-            };
-            let chip = Rect::new(x, y, w, 18.);
-            boxed(chip, 3., pal().strip, edge);
-            centered_title(&short, chip.center().x, y + 13., 10., pal().chip_ink);
-            if chip.contains(input.mouse) {
-                view.tooltip = Some(format!("{}\nAvailable.", special_summary(sp)));
-            }
-            x += w + if compact { 1. } else { 5. };
-        }
-        x += 8.;
-    }
-    if groups.is_empty() {
-        label(none, x0, y + 13., 13., pal().muted);
-    }
-}
-
-fn middle(game: &Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
-    let box_w = 320.;
-    let rival = 1 - game.human;
-    player_box(
-        game,
-        game.human,
-        Rect::new(MAIN_X, r.y, box_w, r.h),
-        input,
-        art,
-        view,
-    );
-    player_box(
-        game,
-        rival,
-        Rect::new(MAIN_X + r.w - box_w, r.y, box_w, r.h),
-        input,
-        art,
-        view,
-    );
-    supply(
-        game,
-        Rect::new(MAIN_X + box_w + 8., r.y, r.w - 2. * box_w - 16., r.h),
-        input,
-        art,
-        view,
-    );
 }
 
 /// The player whose private piles the human sees: themselves, or the
@@ -2935,6 +2731,7 @@ fn hand(
     let player = private_owner(game);
     let cards = &game.view.players[player].hand;
     let HandGrid {
+        gap,
         rows: visible,
         columns: per_row,
         card,
@@ -2958,7 +2755,7 @@ fn hand(
             .clamp((row + 1).saturating_sub(visible), row);
     }
     view.hand_scroll = view.hand_scroll.min(max_scroll);
-    let height = visible as f32 * (card.y + HAND_GAP) - HAND_GAP;
+    let height = visible as f32 * (card.y + gap) - gap;
     let top = area.y + (area.h - height) / 2.;
     // The scrollbar: drag the thumb, or click the track to jump there.
     let track = Rect::new(area.right() - 16., top, 16., height);
@@ -3020,15 +2817,15 @@ fn hand(
         return;
     }
     let first = view.hand_scroll * per_row;
-    let step = if visible > 1 && per_row > 1 {
-        (area.w - 16. - card.x) / (per_row - 1) as f32
+    let (inset, step) = if visible > 1 && per_row > 1 {
+        layout::row_spacing(area.w - 16., card.x, per_row)
     } else {
-        card.x + HAND_GAP
+        (0., card.x + gap)
     };
     for (k, &id) in cards.iter().skip(first).take(visible * per_row).enumerate() {
         let r = Rect::new(
-            area.x + (k % per_row) as f32 * step,
-            top + (k / per_row) as f32 * (card.y + HAND_GAP),
+            area.x + inset + (k % per_row) as f32 * step,
+            top + (k / per_row) as f32 * (card.y + gap),
             card.x,
             card.y,
         );
@@ -3073,39 +2870,6 @@ fn hand(
         );
         x -= 6.;
     }
-}
-
-const CHOICE_HEADER_H: f32 = 34.;
-const OPTION_H: f32 = 30.;
-
-fn choice_option_rect(panel: Rect, row: usize, x: f32, width: f32) -> Rect {
-    Rect::new(
-        x,
-        panel.y + 1. + CHOICE_HEADER_H + 10. + row as f32 * (OPTION_H + 8.),
-        width,
-        OPTION_H,
-    )
-}
-
-fn choice_page_rows(panel: Rect) -> usize {
-    if choice_option_rect(panel, 2, panel.x, panel.w).bottom() <= panel.bottom() {
-        3
-    } else {
-        2
-    }
-}
-
-/// Pagination owns the right end of the header, above every action row.
-fn choice_pager_rects(panel: Rect) -> [Rect; 2] {
-    [
-        Rect::new(panel.right() - 150., panel.y + 3., 36., 30.),
-        Rect::new(panel.right() - 68., panel.y + 3., 36., 30.),
-    ]
-}
-
-/// "All options", left of the pager, while one card's options are shown.
-fn all_options_rect(panel: Rect) -> Rect {
-    Rect::new(panel.right() - 290., panel.y + 3., 128., 30.)
 }
 
 const OPTION_KEYS: [KeyCode; 9] = [
@@ -3203,631 +2967,172 @@ fn outcome_headline(game: &Game, outcome: Outcome) -> (String, Color) {
     }
 }
 
-fn choices(
-    game: &mut Game,
-    input: &Input,
-    art: &Art,
-    view: &mut View,
-    r: Rect,
-    focus: Option<usize>,
-) {
-    panel(r);
-    let band = Rect::new(r.x + 4., r.y + 4., r.w - 8., CHOICE_HEADER_H - 3.);
-    draw_rectangle(band.x, band.y, band.w, band.h, pal().strip);
-    draw_line(
-        band.x,
-        band.bottom(),
-        band.right(),
-        band.bottom(),
-        1.,
-        pal().line,
-    );
-    if let Some(error) = game.error.clone() {
-        heading(
-            "Something went wrong",
-            r.x + 16.,
-            band.y + 23.,
-            16.,
-            pal().error,
-        );
-        wrapped(
-            &error,
-            Rect::new(r.x + 16., band.bottom() + 12., r.w - 200., r.h - 48.),
-            16.,
-            pal().error,
-        );
-        if input.button(
-            "Retry",
-            Rect::new(r.right() - 150., r.bottom() - 54., 130., 38.),
-            true,
-            Style::Primary,
-        ) {
-            game.save();
-        }
-        return;
-    }
-    if let Some((outcome, reason)) = game.view.over.clone() {
-        let (headline, color) = outcome_headline(game, outcome);
-        heading("Game over", r.x + 16., band.y + 23., 16., pal().ink);
-        heading(&headline, r.x + 16., band.bottom() + 34., 30., color);
-        wrapped(
-            &reason,
-            Rect::new(r.x + 18., band.bottom() + 38., r.w - 36., 42.),
-            16.,
-            pal().muted,
-        );
-        if r.h >= 158. {
-            label(
-                "Open Setup to start a new game.",
-                r.x + 18.,
-                band.bottom() + 111.,
-                15.,
-                pal().muted,
-            );
-        }
-        return;
-    }
-    let Some(choice) = game.view.decision.clone() else {
-        return;
-    };
-    if game.two_player && choice.player != game.human {
-        heading(
-            &format!("Player {} has a choice", choice.player + 1),
-            r.x + 16.,
-            band.y + 23.,
-            16.,
-            pal().rival,
-        );
-        label(
-            &format!(
-                "You are viewing Player {}. Switch seats to continue.",
-                game.human + 1
-            ),
-            r.x + 16.,
-            band.bottom() + 34.,
-            16.,
-            pal().ink,
-        );
-        if input.button(
-            "Switch seats",
-            Rect::new(r.x + 16., band.bottom() + 40., 170., 38.),
-            true,
-            Style::Primary,
-        ) {
-            game.switch_seats();
-        }
-        return;
-    }
-    if choice.player != game.human || game.thinking() {
-        let dots = ".".repeat((gfx::time() * 2.) as usize % 4);
-        let text = if choice.player == game.human {
-            "Stopping the previous search".to_string()
-        } else {
-            "The AI is thinking".to_string()
+fn copy_log_button(game: &Game, copy_rect: Rect, input: &Input, view: &mut View) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pending) = &view.copying {
+        let result = match pending.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("Clipboard worker stopped. Try copying again.".into()))
+            }
         };
-        heading(
-            &format!("{text}{dots}"),
-            r.x + 16.,
-            band.y + 23.,
-            16.,
-            pal().rival,
-        );
-        label(
-            game.ai_activity(),
-            r.x + 16.,
-            band.bottom() + 34.,
-            16.,
-            pal().ink,
-        );
-        label(
-            if input.touch {
-                "Long-press a card to study it while you wait."
-            } else {
-                "Right-click any card to study it full size while you wait."
-            },
-            r.x + 16.,
-            band.bottom() + 62.,
-            15.,
-            pal().muted,
-        );
-        return;
-    }
-    // Prompt: effect card chip, then the question.
-    let prompt = &choice.prompt;
-    let pill = Rect::new(band.x + 10., band.y + 5., 96., 21.);
-    if game.hints {
-        hint_button(
-            game,
-            view,
-            input,
-            Rect::new(pill.x, band.y, pill.w, 30.),
-            14.,
-        );
-    } else {
-        rrect(pill, 10., pal().primary.fill);
-        centered_title(
-            "Your move",
-            pill.center().x,
-            pill.y + 15.,
-            11.,
-            pal().primary.ink,
-        );
-    }
-    let [previous_page, next_page] = choice_pager_rects(r);
-    let mut picked = clicked_option(&choice, view);
-    let narrowed = view
-        .card_options
-        .filter(|&id| choice.options.iter().any(|o| o.card == Some(id)));
-    // A shorter choice panel leaves more height for a two-row hand.
-    let page_rows = choice_page_rows(r);
-    let size = 14.;
-    const MARGIN: f32 = 12.;
-    const GAP: f32 = 7.;
-    const BADGE_SPACE: f32 = 28.;
-    let max_w = r.w - 2. * MARGIN;
-    let mut rows: Vec<Vec<(usize, f32, Vec<Piece>)>> = vec![Vec::new()];
-    let mut x = 0.;
-    let hand = &game.view.players[private_owner(game)].hand;
-    for i in choice.display_order(hand) {
-        let option = &choice.options[i];
-        if narrowed.is_some_and(|id| option.card != Some(id)) {
-            continue;
-        }
-        let items = pieces(&option.segs, game.human, game.two_player);
-        let w =
-            (items.iter().map(|p| piece_width(p, size)).sum::<f32>() + BADGE_SPACE + 6.).min(max_w);
-        if x + w > max_w && x > 0. {
-            rows.push(Vec::new());
-            x = 0.;
-        }
-        rows.last_mut().unwrap().push((i, w, items));
-        x += w + GAP;
-    }
-    let pages = rows.len().div_ceil(page_rows).max(1);
-    let mut all_options = all_options_rect(r);
-    let prompt_x = pill.right() + 12.;
-    let mut prompt_right = if pages > 1 {
-        previous_page.x
-    } else {
-        band.right()
-    };
-    if narrowed.is_some() {
-        all_options.x = prompt_right - all_options.w - 6.;
-        prompt_right = all_options.x;
-    }
-    let prompt_w = prompt_right - prompt_x - 12.;
-    let font = 15.;
-    let items = pieces(prompt, game.human, game.two_player);
-    if items.iter().map(|p| piece_width(p, font)).sum::<f32>() <= prompt_w {
-        let mut x = prompt_x;
-        for piece in items {
-            draw_piece(&piece, vec2(x, band.y + 6.), font, true, input, art, view);
-            x += piece_width(&piece, font);
-        }
-    } else {
-        let text = plain(prompt, game.human, game.two_player);
-        label(
-            &shorten(&text, prompt_w, font),
-            prompt_x,
-            band.y + 22.,
-            font,
-            pal().ink,
-        );
-        if Rect::new(prompt_x, band.y, prompt_w, band.h).contains(input.mouse) {
-            view.tooltip = Some(text);
+        if let Some(result) = result {
+            view.copying = None;
+            match result {
+                Ok(()) => view.copied_at = Some(gfx::clock()),
+                Err(error) => view.copy_error = Some(error),
+            }
         }
     }
-    if let Some(index) = focus
-        && let Some(row) = rows
-            .iter()
-            .position(|row| row.iter().any(|&(i, _, _)| i == index))
+    #[cfg(not(target_arch = "wasm32"))]
+    let (copying, copy_failed) = (view.copying.is_some(), view.copy_error.is_some());
+    #[cfg(target_arch = "wasm32")]
+    let (copying, copy_failed) = (false, false);
+    // "Copied" shows for a moment: keep painting until it goes.
+    let copied = view.copied_at.is_some_and(|t| gfx::clock() - t < 1.5);
+    if copied || copying {
+        gfx::time();
+    }
+    if input.button(
+        if copying {
+            "Copying..."
+        } else if copy_failed {
+            "Copy failed"
+        } else if copied {
+            "Copied"
+        } else {
+            "Copy"
+        },
+        copy_rect,
+        !copying,
+        Style::Secondary,
+    ) {
+        view.copied_at = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            view.copy_error = None;
+        }
+        let text = log_text(game);
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::clipboard::is_wsl() {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            view.copying = Some(receiver);
+            std::thread::spawn(move || {
+                let _ = sender.send(super::clipboard::copy_windows(&text));
+            });
+        } else {
+            gfx::ctx().copy_text(text);
+            view.copied_at = Some(gfx::clock());
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            gfx::ctx().copy_text(text);
+            view.copied_at = Some(gfx::clock());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if copy_rect.contains(input.mouse)
+        && let Some(error) = &view.copy_error
     {
-        view.choices_page = row / page_rows;
-    }
-    view.choices_page = view.choices_page.min(pages - 1);
-    let mut shown = 0;
-    for (row_i, row) in rows
-        .iter()
-        .skip(view.choices_page * page_rows)
-        .take(page_rows)
-        .enumerate()
-    {
-        let mut x = r.x + MARGIN;
-        for (i, w, items) in row {
-            let b = choice_option_rect(r, row_i, x, *w);
-            let hover = b.contains(input.mouse);
-            let suggested = game.hint == Hint::Ready(*i);
-            let badge = vec2(b.x + 14., b.center().y);
-            if suggested {
-                let fill = if hover {
-                    mix(HINT_FILL, pal().paper, 0.18)
-                } else {
-                    HINT_FILL
-                };
-                boxed(
-                    Rect::new(b.x - 2., b.y - 2., b.w + 4., b.h + 4.),
-                    6.,
-                    fill,
-                    HINT_INK,
-                );
-                hint_badge(badge, 11.);
-            } else {
-                boxed(
-                    b,
-                    5.,
-                    if hover { pal().hover } else { pal().strip },
-                    if hover { pal().you } else { pal().line },
-                );
-                if hover {
-                    draw_rectangle_lines(b.x, b.y, b.w, b.h, 6., pal().you);
-                }
-                draw_circle(badge.x, badge.y, 10., pal().primary.fill);
-            }
-            if !suggested && shown < OPTION_KEYS.len() {
-                centered_title(
-                    &(shown + 1).to_string(),
-                    badge.x,
-                    badge.y + 4.5,
-                    11.,
-                    pal().primary.ink,
-                );
-            }
-            let mut px = b.x + BADGE_SPACE;
-            for p in items {
-                let pw = piece_width(p, size);
-                if px + pw > b.right() - 5. {
-                    break;
-                }
-                // A tap picks the option; only a long-press opens a named card.
-                let chip_input = Input {
-                    click: false,
-                    ..*input
-                };
-                if suggested && let Piece::Word(word, bold, _) = p {
-                    draw_str(word, px, b.y + 6. + size * 1.02, size, HINT_INK, *bold);
-                } else {
-                    draw_piece(p, vec2(px, b.y + 6.), size, false, &chip_input, art, view);
-                }
-                px += pw;
-            }
-            if hover {
-                view.highlight = choice.options[*i].card;
-                if input.click {
-                    picked = Some(*i);
-                }
-            }
-            if input.keys && shown < OPTION_KEYS.len() && gfx::key_pressed(OPTION_KEYS[shown]) {
-                picked = Some(*i);
-            }
-            shown += 1;
-            x += w + GAP;
-        }
-    }
-    if pages > 1 {
-        if input.button("<", previous_page, view.choices_page > 0, Style::Secondary) {
-            view.choices_page -= 1;
-        }
-        centered(
-            &format!("{}/{}", view.choices_page + 1, pages),
-            r.right() - 91.,
-            previous_page.y + 20.,
-            14.,
-            pal().muted,
-            false,
-        );
-        if input.button(
-            ">",
-            next_page,
-            view.choices_page + 1 < pages,
-            Style::Secondary,
-        ) {
-            view.choices_page += 1;
-        }
-    }
-    if narrowed.is_some() && input.button("All options", all_options, true, Style::Secondary) {
-        view.card_options = None;
-        view.choices_page = 0;
-    }
-    if let Some(index) = picked {
-        play_option(game, view, index);
+        view.tooltip = Some(format!("Could not copy log: {error}"));
     }
 }
 
-/// Icon comparison: one column per icon, the leader's count highlighted.
-/// Side-by-side comparison: achievements and score, then the seven icons,
-/// each column's leader highlighted.
-fn player_table(game: &Game, input: &Input, art: &Art, view: &mut View, r: Rect) {
+fn overlay(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
+    let size = layout.size;
+    draw_rectangle(0., 0., size.x, size.y, pal().scrim);
+    if layout.mobile() && size.y > size.x && size.x < 960. && layout.opp_y < 80. {
+        draw_rectangle(0., 0., size.x, 42., pal().bar);
+        let info = format!(
+            "Seed {}  ·  {}  ·  {}",
+            game.seed,
+            game.ai_label(),
+            if game.saved { "Saved" } else { "NOT SAVED" }
+        );
+        label(
+            &shorten(&info, size.x - 24., 17.),
+            12.,
+            27.,
+            17.,
+            pal().bar_ink,
+        );
+    }
+    let margin = if layout.mobile() { 24. } else { 48. };
+    let w = (size.x - margin).min(760.);
+    let r = Rect::new(
+        (size.x - w) / 2.,
+        layout.opp_y + 4.,
+        w,
+        size.y - layout.opp_y - 20.,
+    );
+    draw_rectangle(r.x + 4., r.y + 6., r.w, r.h, pal().shadow);
     panel(r);
-    let players = [game.human, 1 - game.human];
-    let stats = players.map(|p| stats(game, p));
-    // Signed: a Figures score can be negative.
-    let value = |column: usize, row: usize| match column {
-        0 => stats[row].achievements as i64,
-        1 => stats[row].score,
-        9 => stats[row].food as i64,
-        i => stats[row].icons[i - 2] as i64,
-    };
-    // Food is an icon only once Age 0 is in play.
-    let columns = if game.view.age_zero { 10 } else { 9 };
-    let x0 = r.x + 58.;
-    let col = (r.right() - 8. - x0) / columns as f32;
-    let divider = x0 + 2. * col;
+    gfx::cover("overlay", r);
+    draw_rectangle(r.x + 4., r.y + 4., r.w - 8., 36., pal().strip);
     draw_line(
-        divider,
-        r.y + 10.,
-        divider,
-        r.bottom() - 10.,
+        r.x + 4.,
+        r.y + 40.,
+        r.right() - 4.,
+        r.y + 40.,
         1.,
         pal().line,
     );
-    for column in 0..columns {
-        let cx = x0 + column as f32 * col;
-        let header = match column {
-            0 => {
-                art.glyph(
-                    Glyph::Achievement,
-                    cx + (col - 22.) / 2.,
-                    r.y + 13.,
-                    22.,
-                    pal().accent,
-                );
-                format!("Achievements ({} needed)", game.view.achievements_needed)
-            }
-            1 => {
-                art.glyph(
-                    Glyph::Score,
-                    cx + (col - 22.) / 2.,
-                    r.y + 13.,
-                    22.,
-                    pal().accent,
-                );
-                "Score".to_string()
-            }
-            9 => {
-                art.tile(Key::Food, cx + (col - 27.) / 2., r.y + 11., 27.);
-                "Food".to_string()
-            }
-            i => {
-                let icon = ICONS[i - 2];
-                art.icon(icon, cx + (col - 27.) / 2., r.y + 11., 27.);
-                title_case(icon.name())
-            }
-        };
-        let mut opened = None;
-        for (row, &player) in players.iter().enumerate() {
-            let n = value(column, row);
-            let cell = Rect::new(cx + 2., r.y + 50. + row as f32 * 36., col - 4., 30.);
-            // Achievement and score cells open that player's cards.
-            if column < 2 && cell.contains(input.mouse) {
-                draw_rectangle_lines(cell.x, cell.y, cell.w, cell.h, 1.5, pal().glow);
-                if input.click {
-                    opened = Some(if column == 0 {
-                        Popup::Achievements(player)
-                    } else {
-                        Popup::Pile(player, Pile::Score)
-                    });
-                }
-            }
-            let lead = n > value(column, 1 - row);
-            if lead {
-                boxed(cell, 4., pal().lead.fill, pal().lead.edge);
-            }
-            let text = n.to_string();
-            let size =
-                (19f32).min(19. * (col - 6.) / measure_face(&text, 19., Face::Title).max(1.));
-            centered_title(
-                &text,
-                cell.center().x,
-                cell.y + 22.,
-                size,
-                if n == 0 {
-                    pal().dim
-                } else if lead {
-                    pal().lead.ink
-                } else {
-                    pal().ink
-                },
-            );
-        }
-        if Rect::new(cx, r.y + 8., col, 114.).contains(input.mouse) {
-            view.tooltip = Some(format!(
-                "{header}: {} {}, {} {}{}",
-                name(players[0], game.human, game.two_player),
-                value(column, 0),
-                name(players[1], game.human, game.two_player),
-                value(column, 1),
-                if column < 2 {
-                    "\nClick a number to see those cards"
-                } else {
-                    ""
-                },
-            ));
-        }
-        if opened.is_some() {
-            view.popup = opened;
-        }
+    let heading_text = if view.tab == 1 { "Help" } else { "Game log" };
+    draw_face(
+        heading_text,
+        r.x + 16.,
+        r.y + 28.,
+        16.,
+        pal().accent,
+        Face::Title,
+    );
+    let close = Rect::new(r.right() - 38., r.y + 8., 28., 28.);
+    let close_hover = close.contains(input.mouse);
+    if close_hover {
+        gfx::cursor(CursorIcon::PointingHand);
     }
-    for (row, &player) in players.iter().enumerate() {
-        title(
-            name(player, game.human, game.two_player),
-            r.x + 14.,
-            r.y + 72. + row as f32 * 36.,
-            16.,
-            if player == game.human {
-                pal().you
-            } else {
-                pal().rival
-            },
-        );
-        if game.view.over.is_none() && game.view.current_player == player {
-            draw_circle(r.x + 8., r.y + 66. + row as f32 * 36., 2.5, pal().glow);
-        }
+    boxed(
+        close,
+        5.,
+        if close_hover {
+            pal().hover
+        } else {
+            pal().paper
+        },
+        pal().line,
+    );
+    centered("×", close.center().x, close.y + 21., 20., pal().ink, true);
+    if view.tab == 0 {
+        let copy_rect = Rect::new(close.x - 96., r.y + 8., 88., 28.);
+        copy_log_button(game, copy_rect, input, view);
+    }
+    if input.click && (close_hover || !r.contains(input.mouse)) {
+        view.expanded = false;
+        view.log_drag = None;
+        view.help_drag = None;
+        return;
+    }
+    let body = Rect::new(r.x + 4., r.y + 41., r.w - 8., r.h - 45.);
+    if view.tab == 1 {
+        help_panel(body, input, view);
+    } else {
+        log_panel(game, body, input, art, view, true, false);
     }
 }
 
 fn side(game: &Game, input: &Input, art: &Art, view: &mut View, layout: &Layout) {
-    let blocked = Input::blocked();
-    if let Some(comparison) = layout.comparison {
-        player_table(
-            game,
-            if view.expanded { &blocked } else { input },
-            art,
-            view,
-            comparison,
-        );
-    }
-    let expanded = view.expanded;
-    if !expanded && layout.log.h == 0. {
-        return;
-    }
-    let (tabs, r) = if expanded {
-        let size = layout.size;
-        draw_rectangle(0., 0., size.x, size.y, pal().scrim);
-        if layout.mobile() && size.y > size.x && layout.opp_y < 80. {
-            draw_rectangle(0., 0., size.x, 42., pal().bar);
-            let info = format!(
-                "Seed {}  ·  {}  ·  {}",
-                game.seed,
-                game.ai_label(),
-                if game.saved { "Saved" } else { "NOT SAVED" }
-            );
-            label(
-                &shorten(&info, size.x - 24., 17.),
-                12.,
-                27.,
-                17.,
-                pal().bar_ink,
-            );
+    if view.expanded {
+        overlay(game, input, art, view, layout);
+    } else if layout.log.h > 0. {
+        log_panel(game, layout.log, input, art, view, false, true);
+        if view.expanded {
+            overlay(game, &Input::blocked(), art, view, layout);
         }
-        let w = (size.x - 24.).min(720.);
-        let tabs = Rect::new((size.x - w) / 2., layout.opp_y, w, layout.tabs.h.max(36.));
-        rrect(
-            Rect::new(tabs.x - 6., tabs.y - 6., tabs.w + 12., size.y - tabs.y),
-            8.,
-            pal().bar,
-        );
-        (
-            tabs,
-            Rect::new(
-                tabs.x,
-                tabs.bottom() + 6.,
-                tabs.w,
-                size.y - tabs.bottom() - 18.,
-            ),
-        )
-    } else {
-        (layout.tabs, layout.log)
-    };
-    if expanded || (r.h < 360. && tabs.w >= 380.) {
-        let button = Rect::new(tabs.x + 208., tabs.y, 76., tabs.h);
-        if input.button(
-            if expanded { "Close" } else { "Expand" },
-            button,
-            true,
-            Style::Secondary,
-        ) || (expanded && input.click && !tabs.contains(input.mouse) && !r.contains(input.mouse))
-        {
-            view.expanded = !expanded;
-            view.log_drag = None;
-        }
-    }
-    for (i, tab) in ["Game log", "Help"].into_iter().enumerate() {
-        let r = Rect::new(tabs.x + i as f32 * 104., tabs.y, 100., tabs.h);
-        let current = view.tab == i;
-        if input.button(tab, r, !current, Style::Secondary) {
-            view.tab = i;
-        }
-        if current {
-            boxed(r, 5., pal().primary.fill, pal().primary.edge);
-            centered(
-                tab,
-                r.center().x,
-                r.center().y + 5.,
-                if layout.mobile() { 16. } else { 14. },
-                pal().primary.ink,
-                true,
-            );
-        }
-    }
-    if view.tab == 0 {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(pending) = &view.copying {
-            let result = match pending.try_recv() {
-                Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Clipboard worker stopped. Try copying again.".into()))
-                }
-            };
-            if let Some(result) = result {
-                view.copying = None;
-                match result {
-                    Ok(()) => view.copied_at = Some(gfx::clock()),
-                    Err(error) => view.copy_error = Some(error),
-                }
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let (copying, copy_failed) = (view.copying.is_some(), view.copy_error.is_some());
-        #[cfg(target_arch = "wasm32")]
-        let (copying, copy_failed) = (false, false);
-        // "Copied" shows for a moment: keep painting until it goes.
-        let copied = view.copied_at.is_some_and(|t| gfx::clock() - t < 1.5);
-        if copied || copying {
-            gfx::time();
-        }
-        let copy_rect = Rect::new(tabs.right() - 100., tabs.y, 100., tabs.h);
-        if input.button(
-            if copying {
-                "Copying..."
-            } else if copy_failed {
-                "Copy failed"
-            } else if copied {
-                "Copied"
-            } else {
-                "Copy log"
-            },
-            copy_rect,
-            !copying,
-            Style::Secondary,
-        ) {
-            view.copied_at = None;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                view.copy_error = None;
-            }
-            let text = log_text(game);
-            #[cfg(not(target_arch = "wasm32"))]
-            if super::clipboard::is_wsl() {
-                let (sender, receiver) = std::sync::mpsc::channel();
-                view.copying = Some(receiver);
-                std::thread::spawn(move || {
-                    let _ = sender.send(super::clipboard::copy_windows(&text));
-                });
-            } else {
-                gfx::ctx().copy_text(text);
-                view.copied_at = Some(gfx::clock());
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                gfx::ctx().copy_text(text);
-                view.copied_at = Some(gfx::clock());
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if copy_rect.contains(input.mouse)
-            && let Some(error) = &view.copy_error
-        {
-            view.tooltip = Some(format!("Could not copy log: {error}"));
-        }
-    }
-    if view.tab == 0 {
-        log_panel(game, r, input, art, view);
-    } else {
-        help_panel(r, input, view);
     }
 }
 
+#[derive(Clone)]
 enum Tile {
     Face(FaceId),
     Back(Set, u8),
@@ -4042,7 +3347,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                 p.museums.iter().map(|&(_, id)| Tile::Face(id)).collect(),
                 p.museums
                     .iter()
-                    .map(|&(museum, _)| format!("Museum {}", museum + 1))
+                    .map(|&(museum, _)| format!("Museum {museum}"))
                     .collect(),
                 format!("{owner} Museums"),
             )
@@ -4070,11 +3375,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                     title_case(sp.name()),
                     Some(special_summary(sp)),
                 )),
-                Held::Museum(n) => Some(Tile::Token(
-                    Glyph::Museum,
-                    format!("Museum {}", n + 1),
-                    None,
-                )),
+                Held::Museum(n) => Some(Tile::Token(Glyph::Museum, format!("Museum {n}"), None)),
             }));
             tiles.extend(
                 p.decrees
@@ -4404,12 +3705,7 @@ fn popup_window(game: &Game, input: &Input, art: &Art, view: &mut View, layout: 
                 }
                 if cr.contains(input.mouse) {
                     let name = text.strip_suffix(" Decree").unwrap_or(text);
-                    let status = if popup == Popup::Specials {
-                        format!("{name} Decree, available")
-                    } else {
-                        format!("{text}, issued")
-                    };
-                    view.tooltip = Some(format!("{status}\n{}", decree_text(name)));
+                    view.tooltip = Some(format!("{name} Decree\n{}", decree_text(name)));
                 }
             }
         }
@@ -4436,37 +3732,66 @@ fn popup_player(popup: Popup) -> Option<usize> {
 }
 
 /// Open a decision once, so closing it leaves the board available for study.
-fn auto_popup(game: &Game, view: &mut View, mobile: bool) {
-    let decision = (game.steps(), mobile);
-    if !game.human_turn() || game.view.decision.is_none() {
+fn auto_popup(game: &Game, view: &mut View) {
+    let Some(choice) = game.view.decision.as_ref().filter(|_| game.human_turn()) else {
         view.choice_open = false;
         return;
-    }
-    if view.auto_popup == Some(decision) {
+    };
+    if view.auto_popup == Some(game.steps()) {
         return;
     }
-    view.auto_popup = Some(decision);
-    view.choice_open = mobile && game.view.decision.as_ref().is_some_and(|d| !d.direct_only);
-    if mobile {
-        if view.choice_open {
-            view.popup = None;
-            view.safe = None;
-            view.safe_pinned = false;
-        }
+    view.auto_popup = Some(game.steps());
+    view.choice_open = false;
+    if choice.direct_only {
         return;
     }
-    // On desktop show the pile alongside the always-visible choices.
-    let cards: Vec<FaceId> = game.view.option_cards().collect();
-    let player = private_owner(game);
-    let p = &game.view.players[player];
-    for (pile, held) in [(Pile::Forecast, &p.forecast), (Pile::Score, &p.score)] {
-        if !cards.is_empty() && cards.iter().all(|c| held.contains(c)) {
-            if view.popup.is_none() {
-                view.popup = Some(Popup::Pile(player, pile));
+
+    // A splay names a stack by color, but targets its visible top card.
+    // Pairs, blind picks and other alternatives need their full wording.
+    let targets: Option<Vec<_>> = choice
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != choice.decline)
+        .map(|(_, option)| {
+            if option.splay.is_some() {
+                return option.card;
             }
+            option.card.filter(|_| {
+                option
+                    .segs
+                    .iter()
+                    .filter(|s| matches!(s, Seg::Card(_) | Seg::Back(..)))
+                    .count()
+                    == 1
+            })
+        })
+        .collect();
+    if let Some(cards) = targets
+        && !cards.is_empty()
+    {
+        let player = private_owner(game);
+        let p = &game.view.players[player];
+        if cards.iter().all(|id| {
+            p.hand.contains(id)
+                || game.view.players.iter().any(|side| {
+                    side.display == Some(*id)
+                        || side.stacks.iter().any(|stack| stack.top() == Some(*id))
+                })
+        }) {
             return;
         }
+        for (pile, held) in [(Pile::Forecast, &p.forecast), (Pile::Score, &p.score)] {
+            if cards.iter().all(|c| held.contains(c)) {
+                view.popup = Some(Popup::Pile(player, pile));
+                return;
+            }
+        }
     }
+    view.choice_open = true;
+    view.popup = None;
+    view.safe = None;
+    view.safe_pinned = false;
 }
 
 fn zoom_overlay(art: &Art, view: &View, input: &Input, size: Vec2) {
@@ -4637,10 +3962,63 @@ fn brand(x: f32, y: f32, size: f32) {
     }
 }
 
-fn top_bar(game: &mut Game, input: &Input, menu: &mut bool, width: f32) -> bool {
+fn top_bar(game: &mut Game, input: &Input, view: &mut View, menu: &mut bool, width: f32) -> bool {
     let p = pal();
     draw_rectangle(0., 0., width, 40., p.bar);
     draw_rectangle(0., 39.5, width, p.bar_rule, p.bar_line);
+    let ctrl = gfx::command_down();
+    let mut right = width - 10.;
+    let mut button = |text: &str, w: f32, enabled: bool| {
+        right -= w;
+        let hit = input.button(text, Rect::new(right, 5., w, 30.), enabled, Style::Bar);
+        right -= 10.;
+        hit
+    };
+    if button("Setup  (Esc)", 136., true) {
+        *menu = true;
+    }
+    let undo = button("Undo  (Ctrl+Z)", 146., game.can_undo())
+        || (input.keys && ctrl && gfx::key_pressed(KeyCode::Z) && game.can_undo());
+    if button("Help", 74., true) {
+        view.tab = 1;
+        view.expanded = true;
+        view.popup = None;
+        view.safe = None;
+        view.safe_pinned = false;
+        view.help_drag = None;
+    }
+    // Two-player bars have no room for the subgame button; the key still works.
+    if game.view.subgame > 0
+        && ((!game.two_player
+            && button(
+                if game.view.peeking {
+                    "Subgame  (P)"
+                } else {
+                    "Parent  (P)"
+                },
+                142.,
+                true,
+            ))
+            || (input.keys && !ctrl && gfx::key_pressed(KeyCode::P)))
+    {
+        game.toggle_peek();
+    }
+    if game.two_player {
+        if button(
+            if game.auto_switch {
+                "Autoswitch: on"
+            } else {
+                "Autoswitch: off"
+            },
+            166.,
+            true,
+        ) {
+            game.set_auto_switch(!game.auto_switch);
+        }
+        if button("Switch seats", 130., true) {
+            game.switch_seats();
+        }
+    }
     let v = &game.view;
     let status = if v.over.is_some() {
         "Game over".to_string()
@@ -4683,14 +4061,7 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool, width: f32) -> bool 
         )
     };
     let w = measure(&engine, 13., false);
-    let buttons = if game.two_player {
-        704.
-    } else if v.subgame > 0 {
-        490.
-    } else {
-        330.
-    };
-    let ex = width - buttons - w;
+    let ex = right - 4. - w;
     label(
         &engine,
         ex,
@@ -4702,67 +4073,13 @@ fn top_bar(game: &mut Game, input: &Input, menu: &mut bool, width: f32) -> bool 
     // it; a long mode shortens rather than running under the status.
     let status_w = measure(&status, status_size, true);
     let mode_x = 14.;
-    let mode_room = ex - 24. - status_w - 28. - mode_x;
+    let mode_room = (ex - 24. - status_w - 28. - mode_x).max(0.);
     let mode = shorten(&v.mode, mode_room, 15.);
     draw_str(&mode, mode_x, 26., 15., p.bar_ink, false);
     let status_x = (mode_x + measure(&mode, 15., false) + 28.)
         .max(if game.two_player { 460. } else { 550. })
         .min(ex - 24. - status_w);
     heading(&status, status_x, 26., status_size, p.bar_accent);
-    let ctrl = gfx::command_down();
-    if game.two_player {
-        if input.button(
-            "Switch seats",
-            Rect::new(width - 690., 5., 144., 30.),
-            true,
-            Style::Bar,
-        ) {
-            game.switch_seats();
-        }
-        if input.button(
-            if game.auto_switch {
-                "Autoswitch: on"
-            } else {
-                "Autoswitch: off"
-            },
-            Rect::new(width - 536., 5., 210., 30.),
-            true,
-            Style::Bar,
-        ) {
-            game.set_auto_switch(!game.auto_switch);
-        }
-    }
-    // Two-player bars have no room for the button; the key still works.
-    if game.view.subgame > 0
-        && ((!game.two_player
-            && input.button(
-                if game.view.peeking {
-                    "Subgame  (P)"
-                } else {
-                    "Parent  (P)"
-                },
-                Rect::new(width - 476., 5., 150., 30.),
-                true,
-                Style::Bar,
-            ))
-            || (input.keys && !ctrl && gfx::key_pressed(KeyCode::P)))
-    {
-        game.toggle_peek();
-    }
-    let undo = input.button(
-        "Undo  (Ctrl+Z)",
-        Rect::new(width - 316., 5., 150., 30.),
-        game.can_undo(),
-        Style::Bar,
-    ) || (input.keys && ctrl && gfx::key_pressed(KeyCode::Z) && game.can_undo());
-    if input.button(
-        "Setup  (Esc)",
-        Rect::new(width - 156., 5., 140., 30.),
-        true,
-        Style::Bar,
-    ) {
-        *menu = true;
-    }
     if undo {
         game.undo();
     }
@@ -4827,7 +4144,7 @@ fn draw_table(
         !game.two_player && game.view.subgame == 0 && game.saved,
     );
     let layout = &layout;
-    auto_popup(game, view, layout.mobile());
+    auto_popup(game, view);
     let focus = view.take_hint_focus(game.hint, real);
     let blocked = Input::blocked();
     // A card opened full size takes the next click, which only closes it.
@@ -4868,37 +4185,26 @@ fn draw_table(
     };
     let input = if popup { &blocked } else { live };
     table_background(art, layout.size);
-    if layout.mobile_landscape() {
-        for y in [layout.own_y - 4., layout.hand.y - 4.] {
-            draw_line(
-                layout.hand.x,
-                y,
-                layout.mobile_summary(false).x - 8.,
-                y,
-                1.,
-                pal().line,
-            );
-        }
-    }
     let rival = 1 - game.human;
     board(game, rival, layout.opp_y, input, art, view, layout);
-    if layout.mobile() {
-        mobile::middle(game, input, art, view, layout);
-    } else {
-        middle(game, input, art, view, layout.middle);
-    }
+    summary(game, false, layout, input, art, view);
+    summary(game, true, layout, input, art, view);
+    mobile::middle(game, input, art, view, layout);
     board(game, game.human, layout.own_y, input, art, view, layout);
     hand(game, input, art, view, layout.hand, grid, focus.is_some());
     view.highlight = None;
-    if layout.mobile() {
-        mobile::action_bar(game, live, view, layout.choices);
+    actions::action_bar(game, live, view, layout.choices);
+    // The move list owns pointer input and number keys, but a decision
+    // triggered by the last move must still allow Ctrl/Cmd+Z.
+    let bar_input = if choosing && gfx::command_down() {
+        &under_popup
     } else {
-        choices(game, live, art, view, layout.choices, focus);
-    }
+        live
+    };
     let undo = if layout.mobile() {
-        mobile::top_bar(game, live, view, menu, layout)
+        mobile::top_bar(game, bar_input, view, menu, layout)
     } else {
-        top_bar(game, live, menu, layout.size.x)
+        top_bar(game, bar_input, view, menu, layout.size.x)
     };
     let side_input = if expanded {
         real
@@ -4919,7 +4225,7 @@ fn draw_table(
         };
     }
     if choosing && view.choice_open {
-        mobile::choice_window(game, real, art, view, vis, focus);
+        actions::choice_window(game, real, art, view, vis, focus);
     } else if popup && !expanded {
         popup_window(game, real, art, view, layout);
     } else if !expanded {
@@ -5876,6 +5182,8 @@ impl App {
                 view.card_options = None;
             } else if !self.menu && view.expanded {
                 view.expanded = false;
+                view.log_drag = None;
+                view.help_drag = None;
             } else if !self.menu && view.safe.is_some() {
                 view.safe = None;
                 view.safe_pinned = false;
@@ -5955,7 +5263,7 @@ impl App {
             let settings = &self.settings;
             if g.tracking != settings.tracking {
                 g.tracking = settings.tracking;
-                self.view.deck_tab = DeckTab::Tracking;
+                self.view.deck_tab = DeckTab::default();
                 self.view.pinned = None;
             }
             if g.hints != settings.hints {
@@ -6172,8 +5480,10 @@ impl eframe::App for App {
         let cur_density = ctx.pixels_per_point();
         let px_size = ctx.content_rect().size() * cur_density;
         let window = px_size / ctx.native_pixels_per_point().unwrap_or(1.);
-        let deck_sets = self.game.as_ref().map_or(1, |g| g.view.supply.decks.len());
-        let layout = Layout::new(window.round(), deck_sets);
+        let (deck_sets, artifacts) = self.game.as_ref().map_or((1, false), |game| {
+            (game.view.supply.decks.len(), game.view.artifacts)
+        });
+        let layout = Layout::new(window.round(), deck_sets, artifacts);
         if layout.size != self.camera.size {
             self.view.popup_offset = Vec2::ZERO;
             self.view.popup_rect = None;
@@ -6185,6 +5495,7 @@ impl eframe::App for App {
             self.view.pinned_tooltip = None;
             self.view.hand_drag = None;
             self.view.log_drag = None;
+            self.view.help_drag = None;
             self.view.log = None;
             self.art.clear_cache();
         }
@@ -6511,8 +5822,8 @@ mod tests {
             vec2(390., 844.),
             vec2(600., 680.),
         ] {
-            let layout = Layout::new(size, 6);
-            let card = layout.board_rect(true, 1, layout.own_y);
+            let layout = Layout::new(size, 6, true);
+            let card = layout.board_rect(1, layout.own_y);
             let button = splay_button(card, &layout);
             for touch in [true, false] {
                 let mut view = View::default();
@@ -6555,26 +5866,6 @@ mod tests {
         }
         gfx::end();
         ctx.end_pass().drop_without_applying_deltas();
-    }
-
-    #[test]
-    fn pagination_clicks_never_hit_even_full_width_choice_rows() {
-        for (window, rows) in [(vec2(W, H), 3), (vec2(1366., 768.), 3)] {
-            let panel = Layout::new(window, 6).choices;
-            assert_eq!(choice_page_rows(panel), rows);
-            let all_options = all_options_rect(panel);
-            let pagers = choice_pager_rects(panel);
-            assert!(!pagers.iter().any(|pager| pager.overlaps(&all_options)));
-            for pager in pagers.into_iter().chain([all_options]) {
-                assert!(panel.contains(pager.center()));
-                for row in 0..rows {
-                    let option = choice_option_rect(panel, row, panel.x + 16., panel.w - 32.);
-                    assert!(option.bottom() < panel.bottom());
-                    assert!(!option.overlaps(&pager));
-                    assert!(!option.contains(pager.center()));
-                }
-            }
-        }
     }
 
     /// Hovering any special achievement explains how it is claimed.
@@ -6792,7 +6083,7 @@ mod tests {
     #[test]
     fn pinch_uses_the_resized_table_and_keeps_the_layout() {
         for size in [vec2(1280., 800.), vec2(900., 1200.), vec2(2400., 900.)] {
-            let layout = Layout::new(size, 6);
+            let layout = Layout::new(size, 6, true);
             let mut cam = Camera {
                 size: layout.size,
                 ..Default::default()
@@ -6846,6 +6137,56 @@ mod tests {
     }
 
     #[test]
+    fn desktop_summaries_open_each_players_achievements_and_score() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            artifacts: true,
+            echoes: true,
+            unseen: true,
+            ..Settings::default()
+        };
+        let game = Game::open(&settings, false, Some(614203)).unwrap();
+        for window in [vec2(2560., 1080.), vec2(1366., 768.), vec2(1024., 768.)] {
+            let layout = Layout::new(window, game.view.supply.decks.len(), true);
+            assert!(layout.summaries_beside_boards());
+            for own in [false, true] {
+                let player = if own { game.human } else { 1 - game.human };
+                let panel = layout.summary(own);
+                let zones = Zone::shown(&game, player).len() as f32;
+                let x = panel.x + 4.;
+                let pitch = (panel.w - 8.) / zones;
+                let y = panel.y + 68.;
+                for (i, expected) in [
+                    Popup::Achievements(player),
+                    Popup::Pile(player, Pile::Score),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut view = View::default();
+                    let input = Input {
+                        mouse: vec2(x + pitch * (i as f32 + 0.5), y),
+                        click: true,
+                        ..Input::blocked()
+                    };
+                    summary(&game, own, &layout, &input, &art, &mut view);
+                    assert_eq!(view.popup, Some(expected));
+                }
+            }
+        }
+        std::fs::remove_file(&game.path).unwrap();
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
     fn tracking_fits_both_lists_even_when_one_is_empty() {
         let back = TrackedCard {
             set: Set::Base,
@@ -6853,7 +6194,7 @@ mod tests {
             known: None,
         };
         for window in [vec2(1366., 768.), vec2(390., 844.), vec2(844., 390.)] {
-            let area = Layout::new(window, 1).popup;
+            let area = Layout::new(window, 1, false).popup;
             let room = vec2(area.w - 48., area.h - 80. - 42.);
             let reference = PopupGrid::cards(15, room, 12., 250.);
             let room = vec2(reference.width(), room.y);
@@ -6889,7 +6230,7 @@ mod tests {
         };
         let game = Game::open(&settings, false, Some(614205)).unwrap();
         for window in [vec2(1366., 768.), vec2(390., 844.), vec2(844., 390.)] {
-            let layout = Layout::new(window, 1);
+            let layout = Layout::new(window, 1, false);
             let mut view = View {
                 popup: Some(Popup::Deck(Set::Base, 1)),
                 popup_offset: vec2(17., 9.),
@@ -6947,66 +6288,50 @@ mod tests {
             },
         ];
 
-        // Desktop: clicking "Achieve", clicking a non-legal chip, or right-clicking
-        // a legal chip opens Popup::AvailableAchievements; left-clicking a legal chip claims it.
-        let desktop = Layout::new(vec2(W, H), 1);
-        let sr = Rect::new(20., desktop.middle.y, 700., desktop.middle.h);
-        let row_y = sr.y + 44.;
-        let achieve_label = vec2(sr.x + 30., row_y + 10.);
-        let legal_chip = vec2(sr.x + 78. + 8., row_y + 10.);
-        let non_legal_chip = vec2(sr.x + 78. + 20. + 8., row_y + 10.);
-
-        let mut view = View::default();
         let click_at = |mouse| Input {
             mouse,
             click: true,
             ..Input::blocked()
         };
-        supply(&game, sr, &click_at(achieve_label), &art, &mut view);
-        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
 
-        let mut view = View::default();
-        supply(&game, sr, &click_at(non_legal_chip), &art, &mut view);
-        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
-        assert_eq!(view.clicked_achievement, None);
+        // Across portrait, near-square, and desktop supply bars, clicking the
+        // trophy, a non-legal chip, or right-clicking a legal chip opens the
+        // popup; left-clicking a legal chip still claims the achievement.
+        for size in [vec2(390., 844.), vec2(1050., 1050.), vec2(1366., 768.)] {
+            let layout = Layout::new(size, 1, false);
+            let mr = layout.supply_rect();
+            let my = mr.y + 4. + 56.;
+            let trophy = vec2(mr.x + 19., my + 17.);
+            let m_legal = vec2(mr.x + 36. + 18., my + 17.);
+            let m_non_legal = vec2(mr.x + 36. + 36. + 18., my + 17.);
 
-        let mut view = View::default();
-        supply(&game, sr, &click_at(legal_chip), &art, &mut view);
-        assert_eq!(view.clicked_achievement, Some(4));
-        assert_eq!(view.popup, None);
+            let mut view = View::default();
+            mobile::middle(&game, &click_at(trophy), &art, &mut view, &layout);
+            assert_eq!(view.popup, Some(Popup::AvailableAchievements));
 
-        let mut view = View::default();
-        let right_click = Input {
-            mouse: legal_chip,
-            right_click: true,
-            ..Input::blocked()
-        };
-        supply(&game, sr, &right_click, &art, &mut view);
-        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
-        assert_eq!(view.clicked_achievement, None);
+            let mut view = View::default();
+            mobile::middle(&game, &click_at(m_non_legal), &art, &mut view, &layout);
+            assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+            assert_eq!(view.clicked_achievement, None);
 
-        // Mobile: trophy button and non-legal chip open the popup; legal chip still claims.
-        let mobile = Layout::new(vec2(390., 844.), 1);
-        let mr = mobile.mobile_supply();
-        let my = mr.y + 4. + 56.;
-        let trophy = vec2(mr.x + 19., my + 17.);
-        let m_legal = vec2(mr.x + 36. + 18., my + 17.);
-        let m_non_legal = vec2(mr.x + 36. + 36. + 18., my + 17.);
+            let mut view = View::default();
+            mobile::middle(&game, &click_at(m_legal), &art, &mut view, &layout);
+            assert_eq!(view.clicked_achievement, Some(4));
+            assert_eq!(view.popup, None);
 
-        let mut view = View::default();
-        mobile::middle(&game, &click_at(trophy), &art, &mut view, &mobile);
-        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
-
-        let mut view = View::default();
-        mobile::middle(&game, &click_at(m_non_legal), &art, &mut view, &mobile);
-        assert_eq!(view.popup, Some(Popup::AvailableAchievements));
-
-        let mut view = View::default();
-        mobile::middle(&game, &click_at(m_legal), &art, &mut view, &mobile);
-        assert_eq!(view.clicked_achievement, Some(4));
-        assert_eq!(view.popup, None);
+            let mut view = View::default();
+            let right_click = Input {
+                mouse: m_legal,
+                right_click: true,
+                ..Input::blocked()
+            };
+            mobile::middle(&game, &right_click, &art, &mut view, &layout);
+            assert_eq!(view.popup, Some(Popup::AvailableAchievements));
+            assert_eq!(view.clicked_achievement, None);
+        }
 
         // Exercise popup_window rendering for tracked and untracked achievement/junk popups.
+        let desktop = Layout::new(vec2(1366., 768.), 1, false);
         for tracking in [false, true] {
             game.tracking = tracking;
             for popup in [
@@ -7025,6 +6350,50 @@ mod tests {
         }
 
         std::fs::remove_file(game.path.clone()).unwrap();
+        gfx::end();
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn safe_claim_stays_on_the_table_and_survives_diagonal_mouse_travel() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        ctx.begin_pass(Default::default());
+        gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+        let mut art = Art::default();
+        art.begin_frame(1., false);
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            figures: true,
+            unseen: true,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(405347)).unwrap();
+        for i in [1, 0, 0, 1, 2, 0, 4, 1, 2, 3, 3, 5, 0, 0, 3, 2, 1, 1] {
+            game.choose_option(i);
+        }
+        let mut view = View::default();
+        auto_popup(&game, &mut view);
+        assert!(!view.choice_open);
+        assert!(Zone::Safe.has_legal(&game, game.human));
+        let anchor = Rect::new(W - 80., 300., 60., 44.);
+        let mut input = Input {
+            mouse: anchor.center(),
+            ..Input::blocked()
+        };
+        zone_interaction(Zone::Safe, &game, game.human, anchor, &input, &mut view);
+        let r = safe_popup_rect(anchor, 1, W);
+        let secret = vec2(r.x + 66., r.y + 72.);
+        for step in 1..=10 {
+            input.mouse = anchor.center() + (secret - anchor.center()) * (step as f32 / 10.);
+            input.click = step == 10;
+            safe_popup(&mut game, &input, &art, &mut view, false, W);
+            assert_eq!(view.safe.is_some(), !input.click);
+        }
+        let saved = std::fs::read_to_string(&game.path).unwrap();
+        assert!(saved.trim_end().ends_with("achieve B014"));
+        std::fs::remove_file(&game.path).unwrap();
         gfx::end();
         ctx.end_pass().drop_without_applying_deltas();
     }
@@ -7051,13 +6420,13 @@ mod tests {
                 set: Set::Base,
                 age: 1,
                 known: Some(archery),
-                legal: false,
+                option: None,
             },
             Secret {
                 set: Set::Base,
                 age: 2,
                 known: None,
-                legal: false,
+                option: None,
             },
         ];
         let anchor = Rect::new(40., 40., 60., 28.);
@@ -7119,6 +6488,7 @@ mod tests {
         assert_eq!(view.pinned.as_ref().map(|p| p.id), Some(archery));
         assert!(view.safe.is_some());
 
+        // Unknown secret stays face-down even with tracking on.
         let mut view = View {
             safe: Some((0, anchor)),
             ..View::default()
@@ -7130,13 +6500,115 @@ mod tests {
         safe_popup(&mut game, &hover_unknown, &art, &mut view, false, W);
         assert_eq!(view.zoom, None);
         assert!(view.pinned.is_none());
-        assert_eq!(
-            view.tooltip.as_deref(),
-            Some("Unknown secret; its front cannot be inspected.")
+        assert!(
+            view.tooltip
+                .as_deref()
+                .is_some_and(|t| t.contains("Unknown secret"))
         );
 
         std::fs::remove_file(game.path.clone()).unwrap();
         gfx::end();
         ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn desktop_help_and_log_open_consistent_popups_without_tab_bar() {
+        let ctx = egui::Context::default();
+        gfx::install_fonts(&ctx);
+        let mut art = Art::default();
+        let settings = Settings {
+            two_player: true,
+            random_expansions: false,
+            ..Settings::default()
+        };
+        let mut game = Game::open(&settings, false, Some(614209)).unwrap();
+        assert!(log_text(&game).starts_with("Setup\n  Seed 614209\n"));
+
+        let layout = Layout::new(vec2(W, H), 1, false);
+        assert!(!layout.mobile());
+        let size = layout.size;
+        let viewport = TableViewport {
+            layout,
+            vis: Rect::new(0., 0., size.x, size.y),
+            zoom: 1.,
+        };
+        let mut view = View::default();
+        let mut menu = false;
+
+        let mut step = |game: &mut Game, view: &mut View, menu: &mut bool, input: Input| {
+            ctx.begin_pass(Default::default());
+            gfx::begin(&ctx, Vec2::ZERO, Default::default(), false);
+            art.begin_frame(1., false);
+            table(game, &input, &art, view, menu, viewport);
+            gfx::end();
+            ctx.end_pass().drop_without_applying_deltas();
+        };
+
+        // Click "Help" up top next to "Undo".
+        let help_x = size.x - 10. - 136. - 10. - 146. - 10. - 37.;
+        step(
+            &mut game,
+            &mut view,
+            &mut menu,
+            Input {
+                mouse: vec2(help_x, 20.),
+                click: true,
+                ..Input::blocked()
+            },
+        );
+        assert!(view.expanded && view.tab == 1);
+
+        // Scroll inside Help popup, then close with the top-right "×".
+        let popup_w = (size.x - 48.).min(760.);
+        let popup_x = (size.x - popup_w) / 2.;
+        let popup_y = layout.opp_y + 4.;
+        step(
+            &mut game,
+            &mut view,
+            &mut menu,
+            Input {
+                mouse: vec2(popup_x + popup_w / 2., popup_y + 120.),
+                scroll: -1.,
+                ..Input::blocked()
+            },
+        );
+        assert!(view.help_scroll > 0.);
+        step(
+            &mut game,
+            &mut view,
+            &mut menu,
+            Input {
+                mouse: vec2(popup_x + popup_w - 24., popup_y + 22.),
+                click: true,
+                ..Input::blocked()
+            },
+        );
+        assert!(!view.expanded);
+
+        // Clicking the inline log opens the Log popup; clicking outside or "×" closes it.
+        step(
+            &mut game,
+            &mut view,
+            &mut menu,
+            Input {
+                mouse: layout.log.center(),
+                click: true,
+                ..Input::blocked()
+            },
+        );
+        assert!(view.expanded && view.tab == 0);
+        step(
+            &mut game,
+            &mut view,
+            &mut menu,
+            Input {
+                mouse: vec2(popup_x + popup_w - 24., popup_y + 22.),
+                click: true,
+                ..Input::blocked()
+            },
+        );
+        assert!(!view.expanded);
+
+        std::fs::remove_file(game.path.clone()).unwrap();
     }
 }

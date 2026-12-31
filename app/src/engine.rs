@@ -69,23 +69,6 @@ pub fn policy_step(m: &Match, net: &Net, temperature: f64, seed: u64) -> Option<
     option_steps(m).get(index).copied()
 }
 
-/// The Achieve action for a Safe click on `seat`'s secret at `position`, if
-/// claiming it is legal now.
-pub fn secret_step(m: &Match, seat: usize, position: usize) -> Option<Step> {
-    let Prompt::Turn { actions, .. } = m.prompt() else {
-        return None;
-    };
-    let &card = m
-        .game()
-        .position()
-        .cards(Zone::Safe(player(seat)))
-        .get(position)?;
-    actions
-        .iter()
-        .find(|&&action| action == Action::Achieve { card })
-        .map(|&action| Step::Action(action))
-}
-
 /// The deal's expansions, as the setup screen names them.
 pub fn mode_name(expansions: n::Expansions) -> String {
     let mut name = String::from("Base");
@@ -123,6 +106,11 @@ fn view_with_log(
     let game = m.game();
     let subgame = game.subgame_depth();
     let peeking = peek && subgame > 0;
+    // Supply tiles and Safe slots use the same native indices as hints.
+    let turn_actions: &[Action] = match m.prompt() {
+        Prompt::Turn { player: p, actions } if !peeking && index(*p) == viewer => actions,
+        _ => &[],
+    };
     let mode = match (subgame, peeking) {
         (0, _) => mode_name(expansions),
         (depth, false) => format!("{} · subgame {depth}", mode_name(expansions)),
@@ -133,7 +121,13 @@ fn view_with_log(
             let pos = game.parent_position(1).expect("a suspended parent");
             player_view_in(pos, game.parent_tracker(1, player(viewer)), &[], p, viewer)
         } else {
-            player_view(game, p, viewer)
+            player_view_in(
+                game.position(),
+                game.tracker(player(viewer)),
+                turn_actions,
+                p,
+                viewer,
+            )
         }
     });
     TableView {
@@ -155,7 +149,7 @@ fn view_with_log(
         martian_internet_printed: game.subgames(),
         players,
         private_owner: viewer,
-        supply: supply(m, viewer),
+        supply: supply(m, viewer, turn_actions),
         decision: if peeking { None } else { decision(m, viewer) },
         log: if include_log {
             log_entries(m, viewer, two_player)
@@ -333,26 +327,6 @@ fn sorted(pos: &Position, cards: &[CardId]) -> Vec<FaceId> {
     out
 }
 
-fn player_view(game: &Game, p: Player, viewer: usize) -> PlayerView {
-    let claimable: Vec<_> = game
-        .legal_actions()
-        .into_iter()
-        .filter_map(|action| match action {
-            Action::Achieve { card } => Some(card),
-            _ => None,
-        })
-        .collect();
-    player_view_in(
-        game.position(),
-        game.tracker(player(viewer)),
-        &claimable,
-        p,
-        viewer,
-    )
-}
-
-/// A player's side of this position; `tracker` is the viewer's beliefs
-/// about it and `claimable` the secrets a legal action can claim.
 /// The board's visible bonus values, highest first.
 fn visible_bonuses(pos: &Position, p: Player) -> Vec<u8> {
     let counts = pos.visible_bonuses(p);
@@ -365,7 +339,7 @@ fn visible_bonuses(pos: &Position, p: Player) -> Vec<u8> {
 fn player_view_in(
     pos: &Position,
     tracker: Option<&Tracker>,
-    claimable: &[CardId],
+    actions: &[Action],
     p: Player,
     viewer: usize,
 ) -> PlayerView {
@@ -417,7 +391,9 @@ fn player_view_in(
                         .get(slot)
                         .and_then(|belief| belief.known())
                         .map(|card| face_in(pos, card)),
-                    legal: pos.turn_owner() == p && claimable.contains(&id),
+                    option: actions
+                        .iter()
+                        .position(|&a| a == Action::Achieve { card: id }),
                 }
             })
             .collect(),
@@ -453,7 +429,7 @@ fn player_view_in(
     }
 }
 
-fn supply(m: &Match, viewer: usize) -> SupplyView {
+fn supply(m: &Match, viewer: usize, actions: &[Action]) -> SupplyView {
     let game = m.game();
     let pos = game.position();
     let expansions = m.record().expansions;
@@ -482,12 +458,9 @@ fn supply(m: &Match, viewer: usize) -> SupplyView {
             Claimable {
                 set: f.set,
                 age: f.age,
-                option: match m.prompt() {
-                    Prompt::Turn { player: p, actions } if index(*p) == viewer => actions
-                        .iter()
-                        .position(|&action| action == Action::Achieve { card: c }),
-                    _ => None,
-                },
+                option: actions
+                    .iter()
+                    .position(|&a| a == Action::Achieve { card: c }),
             }
         })
         .collect();
@@ -727,6 +700,7 @@ impl<'a> Options<'a> {
         OptionView {
             segs: vec![strong(prefix), if known { Seg::Card(id) } else { back(id) }],
             card: known.then_some(id),
+            splay: None,
         }
     }
 
@@ -751,7 +725,7 @@ impl<'a> Options<'a> {
                         slot + 1
                     )),
                 ],
-                card: None,
+                ..OptionView::default()
             },
         }
     }
@@ -789,7 +763,7 @@ impl<'a> Options<'a> {
                 }
                 option
             }
-            Action::Decree => label("Issue a Decree"),
+            Action::Decree => label("Issue a decree"),
         }
     }
 
@@ -839,7 +813,10 @@ impl<'a> Options<'a> {
                         text(format!(" from {}", place(*source, None, self.viewer))),
                     ]
                 };
-                OptionView { segs, card: None }
+                OptionView {
+                    segs,
+                    ..OptionView::default()
+                }
             }
             Alternative::Draw { value, set: s } => {
                 label(format!("Draw {} {value}", Set::from(*s).name()))
@@ -871,7 +848,12 @@ impl<'a> Options<'a> {
                         text(format!(" {}", direction.name().to_lowercase())),
                     ]
                 },
-                card: None,
+                card: self
+                    .game
+                    .position()
+                    .top(*player, *color)
+                    .map(|id| face_of(self.game, id)),
+                splay: Some(*direction),
             },
             Alternative::Value(v) => label(format!("Value {v}")),
             Alternative::Count(n) => label(format!("Exactly {n} in hand")),
@@ -881,7 +863,7 @@ impl<'a> Options<'a> {
                 } else {
                     Seg::Icon(*i)
                 }],
-                card: None,
+                ..OptionView::default()
             },
             Alternative::BonusIcon => label("Bonus"),
             Alternative::Colors(mask) => {
@@ -895,7 +877,10 @@ impl<'a> Options<'a> {
                 if segs.is_empty() {
                     segs.push(strong("No colors"));
                 }
-                OptionView { segs, card: None }
+                OptionView {
+                    segs,
+                    ..OptionView::default()
+                }
             }
             // Defensive fallback; real decisions supply wording via option_label.
             Alternative::Branch(i) => label(format!("Option {}", i + 1)),
@@ -915,6 +900,7 @@ impl<'a> Options<'a> {
                         id.map_or_else(|| strong(title_case(n.title)), Seg::Card),
                     ],
                     card: id,
+                    splay: None,
                 }
             }
             Alternative::Pass => label("Name no Figure (search fails)"),
@@ -941,7 +927,7 @@ impl<'a> Options<'a> {
 fn label(s: impl Into<String>) -> OptionView {
     OptionView {
         segs: vec![strong(s)],
-        card: None,
+        ..OptionView::default()
     }
 }
 
@@ -972,8 +958,10 @@ fn decision_prompt(options: &[Alternative]) -> String {
         Alternative::Splay {
             direction: n::Splay::None,
             ..
-        } => "Choose a color to unsplay".into(),
-        Alternative::Splay { .. } => "Choose a color to splay".into(),
+        } => "Unsplay a stack".into(),
+        Alternative::Splay { direction, .. } => {
+            format!("Splay {}", direction.name().to_lowercase())
+        }
         Alternative::MatchingPair { .. } => "Choose a pair of cards".into(),
         Alternative::Draw { .. } => "Choose a draw".into(),
         Alternative::Exchange { .. } => "Choose an exchange".into(),
@@ -1009,14 +997,17 @@ fn decision(m: &Match, viewer: usize) -> Option<DecisionView> {
                 player: index(*p),
                 prompt: vec![strong("Choose an action")],
                 draw: actions.iter().position(|a| matches!(a, Action::Draw)),
+                decree: actions.iter().position(|a| matches!(a, Action::Decree)),
+                decline: None,
                 direct_only: actions.iter().all(|a| match a {
-                    Action::Draw | Action::Meld { .. } | Action::Dogma { .. } => true,
-                    Action::Achieve { card } => m
-                        .game()
-                        .position()
-                        .cards(Zone::AvailableAchievements)
-                        .contains(card),
-                    Action::Decree => false,
+                    Action::Draw | Action::Decree | Action::Meld { .. } | Action::Dogma { .. } => {
+                        true
+                    }
+                    Action::Achieve { card } => {
+                        let pos = m.game().position();
+                        pos.cards(Zone::AvailableAchievements).contains(card)
+                            || pos.cards(Zone::Safe(*p)).contains(card)
+                    }
                 }),
                 options: actions.iter().map(|&a| options.action(a, *p)).collect(),
             })
@@ -1087,6 +1078,11 @@ fn effect_decision(
         player: index(d.player),
         prompt,
         draw: None,
+        decree: None,
+        decline: d
+            .options
+            .iter()
+            .position(|a| matches!(a, Alternative::Decline)),
         direct_only: false,
         options: d
             .options

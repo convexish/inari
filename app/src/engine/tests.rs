@@ -3,6 +3,16 @@ use std::collections::BTreeMap;
 use super::super::table::plain;
 use super::*;
 
+fn player_view(game: &Game, p: Player, viewer: usize) -> PlayerView {
+    player_view_in(
+        game.position(),
+        game.tracker(player(viewer)),
+        &game.legal_actions(),
+        p,
+        viewer,
+    )
+}
+
 /// Every deal the app offers: each of the sixteen Artifacts,
 /// Echoes, Figures and Cities subsets, with and without Unseen.
 const BASE_MODES: [n::Expansions; 16] = [
@@ -142,11 +152,31 @@ fn seeded_snapshots_match_native_piles_options_counts_and_clock() {
                                         d.draw,
                                         steps.iter().position(|s| *s == Step::Action(Action::Draw))
                                     );
+                                    assert_eq!(
+                                        d.decree,
+                                        steps
+                                            .iter()
+                                            .position(|s| *s == Step::Action(Action::Decree))
+                                    );
+                                    let decline = match m.prompt() {
+                                        Prompt::Decision(menu) => menu
+                                            .options
+                                            .iter()
+                                            .position(|a| *a == Alternative::Decline),
+                                        _ => None,
+                                    };
+                                    assert_eq!(d.decline, decline);
+                                    assert!(d.decline.is_none() || d.draw.is_none());
                                     if viewer == d.player {
                                         let direct =
                                             d.options.iter().enumerate().all(|(i, option)| {
                                                 d.draw == Some(i)
+                                                    || d.decree == Some(i)
                                                     || option.card.is_some()
+                                                    || v.players[viewer]
+                                                        .safe
+                                                        .iter()
+                                                        .any(|secret| secret.option == Some(i))
                                                     || v.supply
                                                         .achievements
                                                         .iter()
@@ -249,6 +279,18 @@ fn seeded_snapshots_match_native_piles_options_counts_and_clock() {
                                     assert_eq!(pv.bonus_score, pos.bonus_score(p));
                                     assert_eq!(pv.icons, ICONS.map(|i| pos.icon_count(p, i)));
                                     assert_eq!(pv.safe.len(), pos.cards(Zone::Safe(p)).len());
+                                    for (secret, &card) in
+                                        pv.safe.iter().zip(pos.cards(Zone::Safe(p)))
+                                    {
+                                        let expected = if m.to_move() == Some(player(viewer)) {
+                                            option_steps(&m).iter().position(|&step| {
+                                                step == Step::Action(Action::Achieve { card })
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        assert_eq!(secret.option, expected);
+                                    }
                                     assert_eq!(
                                         pv.display,
                                         pos.cards(Zone::Display(p))
@@ -1502,9 +1544,16 @@ fn matching_achievement_backs_distinguish_supply_and_safe_slots() {
     )
     .unwrap();
     let options = Options::new(&game, 0, p);
+    let safe = player_view(&game, p, 0).safe;
+    let actions = game.legal_actions();
     for (id, source) in [(0, "the supply"), (1, "Safe #1"), (2, "Safe #2")] {
         let action = Action::Achieve { card: CardId(id) };
-        assert!(game.legal_actions().contains(&action));
+        assert!(actions.contains(&action));
+        if id != 0 {
+            let secret = &safe[id as usize - 1];
+            assert_eq!(actions[secret.option.unwrap()], action);
+            assert_eq!(secret.known, None);
+        }
         let option = options.action(action, p);
         assert_eq!(
             plain(&option.segs, 0, false),
@@ -1701,7 +1750,7 @@ fn every_alternative_and_turn_option_has_a_readable_label() {
             },
             "Dogma Masonry [1] with Auspice",
         ),
-        (Action::Decree, "Issue a Decree"),
+        (Action::Decree, "Issue a decree"),
     ] {
         let option = options.action(action, Player::One);
         assert_eq!(plain(&option.segs, 0, false), expected);

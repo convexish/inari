@@ -108,13 +108,14 @@ pub struct DeckKnowledge {
 }
 
 /// One secret in a Safe, oldest first: its back, the front if this viewer
-/// has learned it, and whether clicking it is a legal choice now.
+/// has learned it, and the action for claiming this slot.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Secret {
     pub set: Set,
     pub age: u8,
     pub known: Option<FaceId>,
-    pub legal: bool,
+    /// Native action for this exact slot, even when several backs match.
+    pub option: Option<usize>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -187,12 +188,14 @@ pub struct SupplyView {
     pub decrees: Vec<(String, CardColor)>,
 }
 
-/// One option of a decision: its label and the card it names, if any, so a
-/// click on that card on the table picks it.
-#[derive(Clone, PartialEq, Debug)]
+/// One option and its clickable card, if any. A splay targets the public
+/// top card of the specified player's stack.
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct OptionView {
     pub segs: Vec<Seg>,
     pub card: Option<FaceId>,
+    /// The proposed direction. Some(Splay::None) means unsplay.
+    pub splay: Option<Splay>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -201,12 +204,24 @@ pub struct DecisionView {
     pub prompt: Vec<Seg>,
     /// Native index of the regular Draw action, when legal.
     pub draw: Option<usize>,
-    /// Draw, the visible cards and standard achievement tiles cover every action.
+    /// The regular action that starts a decree, before choosing which one.
+    pub decree: Option<usize>,
+    /// Native index of an explicit Decline, never an unrelated pass or branch.
+    pub decline: Option<usize>,
+    /// The action bar, visible cards, supply and Safe cover every regular action.
     pub direct_only: bool,
     pub options: Vec<OptionView>,
 }
 
 impl DecisionView {
+    /// The sole splay action, optionally accompanied by Decline.
+    pub fn single_splay(&self) -> Option<usize> {
+        if self.options.len() != 1 + usize::from(self.decline.is_some()) {
+            return None;
+        }
+        self.options.iter().position(|o| o.splay.is_some())
+    }
+
     /// Reorder only the slots naming visible hand cards. Returns native option
     /// indices so the engine, keyboard shortcuts, and hints stay aligned.
     pub fn display_order(&self, hand: &[FaceId]) -> Vec<usize> {

@@ -773,6 +773,7 @@ impl Game {
         self.refresh();
     }
 
+    #[cfg(test)]
     pub fn random_ai(&self) -> bool {
         !self.two_player && self.play.net.is_none()
     }
@@ -791,16 +792,6 @@ impl Game {
             }
             Some(_) if self.sims == 0 => "greedy network".into(),
             Some(_) => format!("network search {}", self.sims),
-        }
-    }
-    /// What the AI is doing while it thinks.
-    pub fn ai_activity(&self) -> &'static str {
-        if self.random_ai() {
-            "Choosing a random legal move."
-        } else if self.play.net.is_some() && self.sims == 0 {
-            "Choosing with the learned network."
-        } else {
-            "Searching possible continuations."
         }
     }
     /// Only called at a decision boundary, never every frame: manually
@@ -941,14 +932,6 @@ impl Game {
                     "Autosave failed: {err}. Fix the path and click Retry."
                 ));
             }
-        }
-    }
-    /// A Safe click claims `player`'s secret at `position`.
-    pub fn choose_secret(&mut self, player: usize, position: usize) {
-        if self.human_turn()
-            && let Some(step) = engine::secret_step(&self.play.m, player, position)
-        {
-            self.apply(step);
         }
     }
     /// Poll even in Setup, but only play the opponent on the game screen.
@@ -1474,10 +1457,8 @@ mod tests {
             assert!(!game.random_ai() && !game.thinking());
             if sims == 0 {
                 assert_eq!(game.ai_label(), "greedy network");
-                assert_eq!(game.ai_activity(), "Choosing with the learned network.");
             } else {
                 assert_eq!(game.ai_label(), format!("network search {sims}"));
-                assert_eq!(game.ai_activity(), "Searching possible continuations.");
             }
             let wait = |game: &mut Game| {
                 for _ in 0..2000 {
