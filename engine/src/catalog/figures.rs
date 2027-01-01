@@ -192,11 +192,10 @@ const HOMER: FigureDef = figure(
             Executor,
             &[
                 draw(2),
-                BIND_LAST,
-                tuck(BOUND),
+                tuck(LAST),
                 return_(filtered(
-                    &Board(Executor, ColorSet::Of(Reg::Bound), BoardRegion::Top),
-                    &[Lacks(Is(Reg::Bound))],
+                    &Board(Executor, ColorSet::Of(Reg::Last), BoardRegion::Top),
+                    &[Lacks(Test::ColorOf(Reg::Bound))],
                 )),
             ],
         ),

@@ -321,7 +321,7 @@ fn homer_first_finishes_before_the_sharing_snapshot_and_retains_auspice_permissi
 }
 
 #[test]
-fn homer_can_return_the_activated_card_but_does_not_trigger_on_self_execution() {
+fn homer_keeps_top_card_when_drawn_color_matches_and_ignores_self_execution() {
     let (f, source, homer, tucked) = homer_fixture(true);
     let position = f.position();
     let mut game = Game::new(position.clone(), Expansions::FIGURES).unwrap();
@@ -332,15 +332,14 @@ fn homer_can_return_the_activated_card_but_does_not_trigger_on_self_execution() 
         finish(&mut game, &mut events),
         Status::Complete(ReturnValue::Unit)
     );
-    assert_eq!(events.len(), 4); // Draw, tuck, return source, original body draw.
+    assert_eq!(events.len(), 3); // Draw, tuck, original body draw; same color is not returned.
     assert_eq!(game.position().top(A, Color::Purple), Some(homer));
     assert_eq!(
         game.position().cards(Zone::Board(A, Color::Blue)),
-        &[tucked]
+        &[tucked, source]
     );
-    assert_eq!(moved(&events[2]).card, source);
-    assert_eq!(moved(&events[2]).verb, Some(Verb::Return));
-    assert_eq!(moved(&events[3]).executor, A);
+    assert!(events.iter().all(|e| moved(e).verb != Some(Verb::Return)));
+    assert_eq!(moved(&events[2]).executor, A);
     effect.self_execute(source, Context::new(A)).unwrap();
     let mut effect_events = Vec::new();
     assert_eq!(
@@ -352,18 +351,68 @@ fn homer_can_return_the_activated_card_but_does_not_trigger_on_self_execution() 
 }
 
 #[test]
-fn homer_leaves_the_drawn_card_when_it_is_itself_the_new_top() {
-    let (mut f, source, _, tucked) = homer_fixture(false);
+fn homer_returns_the_drawn_card_when_it_is_the_new_top_of_a_different_color() {
+    let (mut f, source, homer, tucked) = homer_fixture(false);
     f.cards[usize::from(tucked.0)].color = Color::Green;
-    let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+    let mut game = Game::new(f.position(), Expansions::FIGURES)
+        .unwrap()
+        .with_tracking()
+        .unwrap();
     dogma(&mut game, source, false);
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        let mut fork = game.clone();
+        let mut suffix = Vec::new();
+        assert_eq!(
+            finish(&mut fork, &mut suffix),
+            Status::Complete(ReturnValue::Unit)
+        );
+        match game.advance(1, &mut events).unwrap() {
+            Status::WorkLimit => {}
+            Status::Complete(ReturnValue::Unit) => break,
+            status => panic!("unexpected status: {status:?}"),
+        }
+        assert!(game.position().check_conservation());
+    }
+    assert_eq!(events.len(), 4);
+    assert_eq!(moved(&events[0]).card, tucked);
+    assert_eq!(moved(&events[1]).card, tucked);
+    assert_eq!(moved(&events[1]).verb, Some(Verb::Tuck));
+    assert_eq!(moved(&events[2]).card, tucked);
+    assert_eq!(moved(&events[2]).verb, Some(Verb::Return));
+    assert!(events[..3].iter().all(|e| moved(e).inside_karma));
+    assert!(!moved(&events[3]).inside_karma);
+    assert_eq!(game.position().top(A, Color::Purple), Some(homer));
+    assert_eq!(game.position().top(A, Color::Green), None);
+    assert_eq!(
+        game.position().cards(Zone::Deck(Deck::base(2))).first(),
+        Some(&tucked)
+    );
+}
+
+#[test]
+fn homer_uses_dogma_card_color_even_when_activating_a_foreign_card() {
+    let mut f = Fixture::default();
+    f.figure(Figure::Ptolemy, Zone::Board(A, Color::Green));
+    f.figure(Figure::Homer, Zone::Board(A, Color::Purple));
+    let own_blue = f.tech(Color::Blue, 1, Zone::Board(A, Color::Blue), vec![]);
+    icons(&mut f, own_blue, Icon::Authority, 4);
+    let foreign_blue = f.tech(Color::Blue, 1, Zone::Board(B, Color::Blue), vec![draw(1)]);
+    let tucked = f.tech(Color::Blue, 2, Zone::Deck(Deck::base(2)), vec![]);
+    f.tech(Color::Red, 1, Zone::Deck(Deck::base(1)), vec![]);
+    let mut game = Game::new(f.position(), Expansions::FIGURES).unwrap();
+    dogma(&mut game, foreign_blue, false);
     let mut events = Vec::new();
     assert_eq!(
         finish(&mut game, &mut events),
         Status::Complete(ReturnValue::Unit)
     );
-    assert_eq!(events.len(), 3);
-    assert_eq!(game.position().top(A, Color::Green), Some(tucked));
+    // Draw, tuck, original body draw, plus action-end fade of one top Figure.
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        game.position().cards(Zone::Board(A, Color::Blue)),
+        &[tucked, own_blue]
+    );
     assert!(events.iter().all(|e| moved(e).verb != Some(Verb::Return)));
 }
 
@@ -436,7 +485,7 @@ fn current_player_selects_only_one_competing_dogma_first_reaction() {
             finish(&mut game, &mut events),
             Status::Complete(ReturnValue::Dogma { shared: false })
         );
-        assert_eq!(events.len(), if selected == Figure::Homer { 4 } else { 3 });
+        assert_eq!(events.len(), 3);
         assert_eq!(moved(&events[0]).card, drawn);
         assert_eq!(
             moved(&events[1]).verb,
@@ -446,6 +495,14 @@ fn current_player_selects_only_one_competing_dogma_first_reaction() {
                 Verb::Score
             })
         );
+        if selected == Figure::Homer {
+            assert_eq!(
+                game.position().cards(Zone::Board(A, Color::Blue)),
+                &[drawn, source]
+            );
+        } else {
+            assert_eq!(game.position().cards(Zone::Score(A)), &[drawn]);
+        }
     }
 }
 
@@ -674,4 +731,62 @@ fn auspice_is_not_offered_for_a_dogma_karma_that_cannot_fire_or_use_the_icon() {
     // Plato splays before a first-action Dogma only.
     assert!(offers(Figure::Plato, None, false));
     assert!(!offers(Figure::Plato, None, true));
+}
+
+#[test]
+fn homer_makes_auspice_matter_when_returning_himself_creates_a_zero_avatar_tie() {
+    let make = || {
+        let mut f = Fixture::default();
+        let source = f.tech(
+            Color::Yellow,
+            1,
+            Zone::Board(A, Color::Yellow),
+            vec![draw(1)],
+        );
+        icons(&mut f, source, Icon::Authority, 2);
+        let blue = f.tech(Color::Blue, 1, Zone::Board(A, Color::Blue), vec![]);
+        icons(&mut f, blue, Icon::Authority, 1);
+        let homer = f.figure(Figure::Homer, Zone::Board(A, Color::Purple));
+        let rival = f.tech(Color::Purple, 1, Zone::Board(B, Color::Purple), vec![]);
+        icons(&mut f, rival, Icon::Authority, 2);
+        f.tech(Color::Red, 2, Zone::Deck(Deck::base(2)), vec![]); // Sharing bonus if B shares.
+        let purple_two = f.tech(Color::Purple, 2, Zone::Deck(Deck::base(2)), vec![]);
+        icons(&mut f, purple_two, Icon::Concept, 3);
+        for _ in 0..3 {
+            f.tech(Color::Red, 1, Zone::Deck(Deck::base(1)), vec![]);
+        }
+        (
+            Game::new(f.position(), Expansions::FIGURES).unwrap(),
+            source,
+            homer,
+        )
+    };
+    let (base, source, _) = make();
+    // Before Homer runs, A leads both Authority (4 vs 2) and Avatar (1 vs 0),
+    // yet Auspice must still be offered because Homer can return himself.
+    assert!(base.legal_actions().contains(&Action::Dogma {
+        card: source,
+        auspice: true,
+    }));
+    for auspice in [false, true] {
+        let (mut game, source, homer) = make();
+        dogma(&mut game, source, auspice);
+        let mut events = Vec::new();
+        assert_eq!(
+            finish(&mut game, &mut events),
+            Status::Complete(ReturnValue::Unit)
+        );
+        assert_eq!(moved(&events[2]).card, homer);
+        assert_eq!(moved(&events[2]).verb, Some(Verb::Return));
+        // Without Auspice A keeps a 3 vs 2 Authority lead; with Auspice A and B
+        // tie at 0 Avatars, so B shares the draw and A earns a sharing bonus.
+        assert_eq!(
+            game.position().cards(Zone::Hand(B)).len(),
+            usize::from(auspice)
+        );
+        assert_eq!(
+            game.position().cards(Zone::Hand(A)).len(),
+            1 + usize::from(auspice)
+        );
+    }
 }
